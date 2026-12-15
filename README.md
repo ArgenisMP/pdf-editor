@@ -47,6 +47,27 @@ Open **http://localhost:8080** in a browser. The PDF preview pane uses the
 browser's own built-in PDF viewer (Chrome, Edge and Firefox all have one), so no
 third-party scripts are loaded — the whole app works completely offline.
 
+## Deploying it online (e.g. to use from a phone)
+
+A `Dockerfile` and `render.yaml` are included so this can be deployed with no local
+setup, entirely from a browser, on [Render](https://render.com)'s free tier:
+
+1. Go to **https://dashboard.render.com/**, sign up/log in (GitHub login is easiest).
+2. **New +** → **Blueprint**, and pick this repo (`pdf-editor`). Render reads
+   `render.yaml` and sets everything up automatically — plan, Docker build, health
+   check. Click **Apply**.
+   (No blueprint support, or want to do it by hand instead? **New +** → **Web
+   Service** → pick the repo → Render auto-detects the `Dockerfile` → leave plan as
+   **Free** → **Create Web Service**.)
+3. Wait for the build to finish (several minutes the first time — it's compiling
+   the whole thing from scratch). Render gives you a URL like
+   `https://pdf-editor-xxxx.onrender.com` — open that on your phone.
+
+Notes on the free tier: it spins down after inactivity, so the first request after
+a while takes 30-60 seconds to wake back up; and `PDFEDITOR_MAX_FILE_SIZE` defaults
+to 50MB (set lower in the service's environment variables if you hit memory limits
+on very large PDFs — the free plan has 512MB RAM).
+
 ## Known limitations (and why)
 
 PDF has no built-in concept of "a watermark" or "editable text" the way Word does,

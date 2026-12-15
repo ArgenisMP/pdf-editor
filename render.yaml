@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: pdf-editor
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: PDFEDITOR_MAX_FILE_SIZE
+        value: 50MB
+    healthCheckPath: /

@@ -1,6 +1,7 @@
 package com.pdfeditor.service;
 
 import com.pdfeditor.util.PdfBytesUtil;
+import com.pdfeditor.util.TessdataLocator;
 import net.sourceforge.tess4j.ITessAPI;
 import net.sourceforge.tess4j.Tesseract;
 import net.sourceforge.tess4j.Word;
@@ -33,8 +34,8 @@ public class OcrService {
     private final String tessdataPath;
     private final PDFont overlayFont = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
 
-    public OcrService(@Value("${pdfeditor.tessdata-path}") String tessdataPath) {
-        this.tessdataPath = tessdataPath;
+    public OcrService(@Value("${pdfeditor.tessdata-path}") String configuredTessdataPath) {
+        this.tessdataPath = TessdataLocator.resolve(configuredTessdataPath);
     }
 
     private Tesseract newTesseract(String language) {
