@@ -1,104 +1,86 @@
-# PDF Editor
+# Folio — a PDF editor that runs entirely in your browser
 
-A local, self-hosted PDF editor: a Java (Spring Boot) backend using Apache PDFBox,
-Apache POI and Tesseract OCR, with a plain HTML/CSS/JS frontend. No cloud service,
-no account, no data leaves your machine — everything runs on `localhost`.
+No install, no server, no account. Open `index.html` (or the GitHub Pages
+link below) and it works — your PDF never leaves your device. Split, reorder,
+sign, add text/images, edit text, remove watermarks, OCR, extract tables and
+images, and convert to Word/JPG, all live: open a PDF and see every change —
+reordering, deleting, rotating, editing — reflected immediately in a real
+page-by-page preview, not a black-box "upload, wait, download."
 
-## Tools
+## Using it
 
-| Tool | Endpoint | Notes |
-|---|---|---|
-| Split | `POST /api/pdf/split` | Group pages with `pageSpec` like `1-3\|4,5\|6-end` |
-| Merge | `POST /api/pdf/merge` | Multiple files, combined in upload order |
-| Change page order | `POST /api/pdf/reorder` | `order=3,1,2,4` |
-| Rotate / delete pages | `/api/pdf/rotate`, `/api/pdf/delete-pages` | bonus organize tools |
-| Sign | `/api/pdf/sign/image`, `/api/pdf/sign/text` | visual stamp (image or typed name), not a cryptographic signature |
-| Remove watermark | `/api/pdf/remove-watermark/text`, `/api/pdf/remove-watermark/auto-image` | heuristic: strips matching text, or an image repeated across pages |
-| Add text / Add image | `/api/pdf/add-text`, `/api/pdf/add-image` | place at (x, y) in PDF points, bottom-left origin |
-| Edit text (find & replace) | `/api/pdf/edit-text` | rewrites matching Tj/TJ string operators in place; see limitations below |
-| OCR | `/api/pdf/ocr/text`, `/api/pdf/ocr/searchable` | Tesseract; real text is read directly, OCR only runs on pages without one |
-| Extract table | `/api/pdf/extract-tables` | whitespace/gap clustering heuristic, CSV or XLSX |
-| Extract images | `/api/pdf/extract-images` | every embedded raster image, as PNG |
-| Convert to Word | `/api/pdf/to-word` | text re-flow into .docx, not layout-preserving |
-| Convert to JPG | `/api/pdf/to-jpg` | renders each page at a given DPI |
+Open **index.html** directly in a modern browser (Chrome, Edge, Firefox,
+Safari), or visit the GitHub Pages deployment of this repo. That's it —
+nothing to build, no dependencies to install.
 
-## Running it
+(Serve it over `http://` rather than opening the raw file if your browser
+blocks ES module imports from `file://` — e.g. `python3 -m http.server` from
+this folder, then open `http://localhost:8000`.)
 
-Requirements: JDK 17+, Maven, and Tesseract OCR installed on the host (only needed
-for the two OCR tools — everything else works without it):
+## How it's built
 
-```bash
-sudo apt-get install -y tesseract-ocr tesseract-ocr-eng   # Debian/Ubuntu
-# brew install tesseract                                   # macOS
+Plain HTML/CSS/JavaScript (ES modules, no build step, no bundler) plus a
+handful of libraries vendored directly into `vendor/` so the whole app works
+offline after the first load:
+
+- **pdf.js** — renders pages to canvas, reads text positions (for search,
+  table extraction, OCR skip-detection)
+- **pdf-lib** — builds/edits the real PDF bytes (split, merge, rotate, draw
+  text/images, embed fonts)
+- **Tesseract.js** — real OCR via WebAssembly, lazy-loaded only when the OCR
+  tool is used (~7MB, cached by the browser after first use)
+- **docx** — generates real .docx files for the Word conversion
+- a tiny hand-rolled ZIP writer, for "download several files at once"
+
 ```
-
-If Tesseract's trained-data files live somewhere other than
-`/usr/share/tesseract-ocr/5/tessdata`, update `pdfeditor.tessdata-path` in
-`src/main/resources/application.properties`.
-
-Then:
-
-```bash
-mvn clean package -DskipTests
-java -jar target/pdf-editor.jar
+index.html
+css/            design tokens + component styles
+js/
+  document-model.js   the live working document: page order/rotation as a
+                       lightweight manifest, not a PDF re-saved on every click
+  page-grid.js         the animated page-thumbnail grid (drag-reorder, etc.)
+  page-editor.js       the zoomed single-page view for sign/add text/add image
+  content-tools.js     edit-text / remove-watermark (find text, cover + redraw)
+  recognize-convert.js extract tables/images, convert to JPG
+  word-convert.js       convert to Word
+  ocr.js               Tesseract.js integration
+  app.js               wires it all together
+vendor/         the libraries above, as browser-ready files
+legacy-java-backend/   the original server-based version (see below)
 ```
-
-Open **http://localhost:8080** in a browser. The PDF preview pane uses the
-browser's own built-in PDF viewer (Chrome, Edge and Firefox all have one), so no
-third-party scripts are loaded — the whole app works completely offline.
-
-## Deploying it online (e.g. to use from a phone)
-
-A `Dockerfile` and `render.yaml` are included so this can be deployed with no local
-setup, entirely from a browser, on [Render](https://render.com)'s free tier:
-
-1. Go to **https://dashboard.render.com/**, sign up/log in (GitHub login is easiest).
-2. **New +** → **Blueprint**, and pick this repo (`pdf-editor`). Render reads
-   `render.yaml` and sets everything up automatically — plan, Docker build, health
-   check. Click **Apply**.
-   (No blueprint support, or want to do it by hand instead? **New +** → **Web
-   Service** → pick the repo → Render auto-detects the `Dockerfile` → leave plan as
-   **Free** → **Create Web Service**.)
-3. Wait for the build to finish (several minutes the first time — it's compiling
-   the whole thing from scratch). Render gives you a URL like
-   `https://pdf-editor-xxxx.onrender.com` — open that on your phone.
-
-Notes on the free tier: it spins down after inactivity, so the first request after
-a while takes 30-60 seconds to wake back up; and `PDFEDITOR_MAX_FILE_SIZE` defaults
-to 50MB (set lower in the service's environment variables if you hit memory limits
-on very large PDFs — the free plan has 512MB RAM).
 
 ## Known limitations (and why)
 
-PDF has no built-in concept of "a watermark" or "editable text" the way Word does,
-so a few of these tools are necessarily heuristic — the same is true of every other
-free PDF editor:
+PDF has no built-in concept of "a watermark" or "editable text" the way Word
+does, so some of these are necessarily heuristic — true of every free PDF
+editor, not just this one:
 
-- **Edit text** rewrites the string(s) a single `Tj`/`TJ` operator shows. If the PDF
-  generator split your phrase across several kerning-adjusted fragments, or the
-  replacement needs a character the embedded (possibly subsetted) font doesn't have,
-  that occurrence is left alone and counted as "skipped" rather than silently
-  corrupted.
-- **Remove watermark** either deletes text operators containing a given phrase, or
-  auto-detects an image that repeats, byte-for-byte, across a chunk of pages and
-  removes it. A watermark baked into a single flattened background image can't be
-  separated from the content around it.
-- **Convert to Word** extracts text page-by-page into paragraphs; it does not
-  reproduce exact layout, columns, fonts or images.
+- **Edit text** finds a matching run of text and covers it with a new piece
+  of text in the same spot, rather than truly rewriting the PDF's internal
+  text objects. Works best on short runs stored as one piece in the PDF — text
+  split across several kerned fragments may not be found. **The covered text
+  is hidden, not deleted** — copying text from the page or searching the file
+  can still turn up the original underneath, so don't rely on this to redact
+  something sensitive before sharing the file.
+- **Remove watermark (text)** has the same caveat as Edit text. **Remove
+  watermark (image)** is a true removal — it auto-detects an image repeated
+  across pages and deletes it outright.
+- **Extract images** only pulls out embedded JPEGs — other encodings (raw
+  bitmaps, JPEG2000) aren't decoded yet.
+- **Extract tables** clusters text by whitespace gaps, with no awareness of
+  ruling lines or merged cells — best on simple, clearly-gridded tables.
+- **Convert to Word** re-flows text into paragraphs; it doesn't reproduce
+  exact layout, columns, fonts or images.
 - **Sign** is a visual stamp (drawn/uploaded image or typed name), not a
   cryptographic digital signature.
-- **Extract tables** clusters text by whitespace gaps, with no awareness of ruling
-  lines or merged cells — works best on simple, clearly-gridded tables.
+- **OCR** quality depends on scan quality, like any OCR engine.
 
-## Project layout
+## The legacy Java version
 
-```
-src/main/java/com/pdfeditor/
-  controller/   REST endpoints (PdfToolsController)
-  service/      one class per tool (SplitService, OcrService, ...)
-  util/         shared helpers (content-stream rewriting, zip, page-range parsing)
-  config/       global exception handler
-src/main/resources/
-  static/       the frontend (index.html, css/, js/)
-  application.properties
-```
+This started as a Spring Boot (Java) backend using Apache PDFBox — a few of
+the above tools (edit text, watermark removal) could do *true* low-level
+content-stream surgery there, rather than the cover-and-redraw approach this
+browser version uses, because PDFBox exposes that directly. It's kept in
+[`legacy-java-backend/`](./legacy-java-backend) for reference, but needs a
+JVM, Maven and (for OCR) Tesseract installed to run — see that folder's own
+README. The browser version above is the one meant for everyday use.
