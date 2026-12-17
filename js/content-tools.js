@@ -123,7 +123,7 @@ export async function removeWatermarkImage({ model, minFraction = 0.4 }) {
 
   for (let i = 0; i < pageCount; i++) {
     const page = doc.getPage(i);
-    const xobjDict = page.node.Resources()?.lookup(PDFLib.PDFName.of("XObject"), PDFLib.PDFDict);
+    const xobjDict = page.node.Resources()?.lookupMaybe(PDFLib.PDFName.of("XObject"), PDFLib.PDFDict);
     const found = [];
     if (xobjDict) {
       for (const [name, ref] of xobjDict.entries()) {
@@ -148,9 +148,9 @@ export async function removeWatermarkImage({ model, minFraction = 0.4 }) {
 
   for (let i = 0; i < pageCount; i++) {
     const page = doc.getPage(i);
-    const xobjDict = page.node.Resources()?.lookup(PDFLib.PDFName.of("XObject"), PDFLib.PDFDict);
+    const xobjDict = page.node.Resources()?.lookupMaybe(PDFLib.PDFName.of("XObject"), PDFLib.PDFDict);
     for (const { name, hash } of perPageImages[i]) {
-      if (hash === targetHash && xobjDict) xobjDict.delete(PDFLib.PDFName.of(name));
+      if (hash === targetHash && xobjDict) xobjDict.delete(name);
     }
   }
 

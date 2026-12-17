@@ -4,6 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Folio — PDF editor</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#211e18">
+<link rel="icon" href="icons/favicon-32.png" sizes="32x32">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Folio">
 <link rel="stylesheet" href="css/tokens.css">
 <link rel="stylesheet" href="css/app.css">
 </head>
@@ -17,6 +24,7 @@
     <button class="btn btn-ghost btn-icon" id="redoBtn" title="Redo (Ctrl+Shift+Z)" disabled></button>
     <span class="filename" id="filename"></span>
     <div class="spacer"></div>
+    <button class="btn btn-ghost" id="installBtn" style="display:none"></button>
     <button class="btn btn-primary" id="downloadBtn" style="display:none"></button>
   </header>
 

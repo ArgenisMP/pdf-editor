@@ -8,7 +8,7 @@ import { toDocxBlob } from "./word-convert.js";
 import { buildZip } from "./zip-writer.js";
 import { icon } from "./icons.js";
 import { toast } from "./toast.js";
-import { downloadBytes, baseName } from "./util.js";
+import { downloadBytes, baseName, runWithProgress } from "./util.js";
 
 const model = new DocumentModel();
 let docTitle = "document";
@@ -94,16 +94,15 @@ for (const target of [dropzone, gridScroll]) {
 }
 
 downloadBtn.addEventListener("click", async () => {
-  downloadBtn.disabled = true;
   try {
-    const bytes = await model.exportBytes();
-    downloadBytes(bytes, `${docTitle}.pdf`, "application/pdf");
+    await runWithProgress(downloadBtn, async () => {
+      const bytes = await model.exportBytes();
+      downloadBytes(bytes, `${docTitle}.pdf`, "application/pdf");
+    });
     toast("Downloaded.", { type: "success" });
   } catch (e) {
     console.error(e);
     toast(`Couldn't export: ${e.message}`, { type: "error" });
-  } finally {
-    downloadBtn.disabled = false;
   }
 });
 
@@ -117,16 +116,21 @@ window.addEventListener("keydown", (e) => {
 
 // ---------------- selection bar ----------------
 
+let lastSelectionCount = 0;
+
 function renderSelectionBar(selected) {
   const n = selected.size;
   if (n === 0) {
     selectionBar.classList.remove("show");
     selectionBar.innerHTML = "";
+    lastSelectionCount = 0;
     return;
   }
+  const direction = n > lastSelectionCount ? "up" : "down";
+  lastSelectionCount = n;
   selectionBar.classList.add("show");
   selectionBar.innerHTML = `
-    <span class="count">${n} selected</span>
+    <span class="count"><span class="count-roll count-roll-${direction}">${n} selected</span></span>
     <button data-act="rotate-left" title="Rotate left">${icon("rotateLeft")}</button>
     <button data-act="rotate-right" title="Rotate right">${icon("rotateRight")}</button>
     <button data-act="duplicate">${icon("duplicate")}<span>Duplicate</span></button>
@@ -141,14 +145,16 @@ function renderSelectionBar(selected) {
   selectionBar.querySelector('[data-act="duplicate"]').onclick = () => { model.duplicate([...selected]); grid.clearSelection(); };
   selectionBar.querySelector('[data-act="delete"]').onclick = () => grid.deleteOnes([...selected]);
   selectionBar.querySelector('[data-act="clear"]').onclick = () => grid.clearSelection();
-  selectionBar.querySelector('[data-act="export"]').onclick = async () => {
+  selectionBar.querySelector('[data-act="export"]').onclick = async (e) => {
     try {
-      const bytes = await model.exportBytes([...selected]);
-      downloadBytes(bytes, `${docTitle}_selection.pdf`, "application/pdf");
+      await runWithProgress(e.currentTarget, async () => {
+        const bytes = await model.exportBytes([...selected]);
+        downloadBytes(bytes, `${docTitle}_selection.pdf`, "application/pdf");
+      });
       toast(`Exported ${n} page${n > 1 ? "s" : ""}.`, { type: "success" });
-    } catch (e) {
-      console.error(e);
-      toast(`Couldn't export selection: ${e.message}`, { type: "error" });
+    } catch (err) {
+      console.error(err);
+      toast(`Couldn't export selection: ${err.message}`, { type: "error" });
     }
   };
 }
@@ -170,11 +176,11 @@ for (const tool of EDIT_TOOLS) {
   const btn = document.createElement("button");
   btn.className = "rail-btn";
   btn.innerHTML = `${icon(tool.icon)}<span>${tool.label}</span>`;
-  btn.addEventListener("click", () => activateTool(tool));
+  btn.addEventListener("click", () => activateTool(tool, btn));
   editToolsRail.appendChild(btn);
 }
 
-function activateTool(tool) {
+function activateTool(tool, originEl) {
   if (model.isEmpty) { toast("Open a PDF first.", { type: "error" }); return; }
   if (tool.needsOnePage) {
     const selected = [...grid.selected];
@@ -184,8 +190,18 @@ function activateTool(tool) {
     }
     showEditor(selected[0], tool.key);
   } else {
-    showDrawerTool(tool.key);
+    showDrawerTool(tool.key, originEl);
   }
+}
+
+/** Sets the drawer's transform-origin to roughly where the triggering button sits, so it visibly
+ * grows from the thing you clicked rather than just sliding in from a fixed edge. */
+function setDrawerOrigin(originEl) {
+  if (!originEl) { drawer.style.transformOrigin = ""; return; }
+  const btnRect = originEl.getBoundingClientRect();
+  const mainRect = $("#main").getBoundingClientRect();
+  const yPercent = Math.max(0, Math.min(100, ((btnRect.top + btnRect.height / 2 - mainRect.top) / mainRect.height) * 100));
+  drawer.style.transformOrigin = `left ${yPercent.toFixed(1)}%`;
 }
 
 function showGrid() {
@@ -208,7 +224,8 @@ const DRAWER_RENDERERS = {
   "remove-watermark-text": renderWatermarkDrawer,
 };
 
-function showDrawerTool(toolKey) {
+function showDrawerTool(toolKey, originEl) {
+  setDrawerOrigin(originEl);
   drawer.classList.add("open");
   DRAWER_RENDERERS[toolKey]?.();
 }
@@ -235,17 +252,14 @@ function renderEditTextDrawer() {
     if (!find) { toast("Type something to find.", { type: "error" }); return; }
     const replace = drawer.querySelector("#f_replace").value;
     const caseSensitive = drawer.querySelector("#f_case").checked;
-    e.target.disabled = true;
     try {
       const scope = grid.selected.size ? [...grid.selected] : "all";
-      const { replaced, skipped } = await editText({ model, scope, find, replace, caseSensitive });
+      const { replaced, skipped } = await runWithProgress(e.target, () => editText({ model, scope, find, replace, caseSensitive }));
       toast(`Replaced ${replaced} occurrence${replaced === 1 ? "" : "s"}${skipped ? `, skipped ${skipped}` : ""}.`, { type: "success" });
       showGrid();
     } catch (err) {
       console.error(err);
       toast(`Couldn't edit text: ${err.message}`, { type: "error" });
-    } finally {
-      e.target.disabled = false;
     }
   };
 }
@@ -255,9 +269,10 @@ function renderWatermarkDrawer() {
     <div class="drawer-header"><h2>Remove watermark</h2>
       <button class="btn btn-ghost btn-icon btn-sm" id="drawerClose">${icon("close")}</button></div>
     <div class="drawer-body">
-      <p class="desc">Covers a repeated text watermark on every page, or auto-detects and truly deletes
-      a repeated image (the image option is a real removal; the text option hides the text visually -
-      see "Edit text" for the same caveat about text staying in the file underneath).</p>
+      <p class="desc">Covers a repeated text watermark on every page, or auto-detects and deletes a
+      repeated image (the image option actually removes the image, rather than covering it like the
+      text option - see "Edit text" for that caveat). The image is gone from what every normal viewer
+      shows; a strict validator may still note the page's drawing instructions once pointed to it.</p>
       <div class="field"><label>Watermark text</label><input type="text" id="f_wm" placeholder="e.g. CONFIDENTIAL DRAFT"></div>
       <button class="btn btn-accent" id="applyWmText" style="width:100%;justify-content:center;margin-bottom:10px">${icon("check")}<span>Remove by text</span></button>
       <p class="desc">— or —</p>
@@ -268,29 +283,23 @@ function renderWatermarkDrawer() {
   drawer.querySelector("#applyWmText").onclick = async (e) => {
     const watermarkText = drawer.querySelector("#f_wm").value;
     if (!watermarkText) { toast("Type the watermark text.", { type: "error" }); return; }
-    e.target.disabled = true;
     try {
-      const { removed } = await removeWatermarkText({ model, watermarkText });
+      const { removed } = await runWithProgress(e.target, () => removeWatermarkText({ model, watermarkText }));
       toast(removed ? `Removed ${removed} match${removed === 1 ? "" : "es"}.` : "No matches found.", { type: removed ? "success" : "default" });
       showGrid();
     } catch (err) {
       console.error(err);
       toast(`Couldn't remove watermark: ${err.message}`, { type: "error" });
-    } finally {
-      e.target.disabled = false;
     }
   };
   drawer.querySelector("#applyWmImage").onclick = async (e) => {
-    e.target.disabled = true;
     try {
-      await removeWatermarkImage({ model });
+      await runWithProgress(e.target, () => removeWatermarkImage({ model }));
       toast("Watermark image removed.", { type: "success" });
       showGrid();
     } catch (err) {
       console.error(err);
       toast(err.message, { type: "error" });
-    } finally {
-      e.target.disabled = false;
     }
   };
 }
@@ -305,25 +314,25 @@ function addRailButton(rail, iconName, label, onClick) {
   return rail.appendChild(btn);
 }
 
-addRailButton(recognizeToolsRail, "scan", "OCR", () => {
+addRailButton(recognizeToolsRail, "scan", "OCR", (e) => {
   if (model.isEmpty) return toast("Open a PDF first.", { type: "error" });
-  showDrawerTool("ocr");
+  showDrawerTool("ocr", e.currentTarget);
 });
-addRailButton(recognizeToolsRail, "table", "Extract tables", () => {
+addRailButton(recognizeToolsRail, "table", "Extract tables", (e) => {
   if (model.isEmpty) return toast("Open a PDF first.", { type: "error" });
-  showDrawerTool("extract-tables");
+  showDrawerTool("extract-tables", e.currentTarget);
 });
-addRailButton(recognizeToolsRail, "fileImage", "Extract images", () => {
+addRailButton(recognizeToolsRail, "fileImage", "Extract images", (e) => {
   if (model.isEmpty) return toast("Open a PDF first.", { type: "error" });
-  showDrawerTool("extract-images");
+  showDrawerTool("extract-images", e.currentTarget);
 });
-addRailButton(convertToolsRail, "fileWord", "To Word", () => {
+addRailButton(convertToolsRail, "fileWord", "To Word", (e) => {
   if (model.isEmpty) return toast("Open a PDF first.", { type: "error" });
-  showDrawerTool("to-word");
+  showDrawerTool("to-word", e.currentTarget);
 });
-addRailButton(convertToolsRail, "fileImage", "To JPG", () => {
+addRailButton(convertToolsRail, "fileImage", "To JPG", (e) => {
   if (model.isEmpty) return toast("Open a PDF first.", { type: "error" });
-  showDrawerTool("to-jpg");
+  showDrawerTool("to-jpg", e.currentTarget);
 });
 
 Object.assign(DRAWER_RENDERERS, {
@@ -344,41 +353,49 @@ function renderOcrDrawer() {
     <div id="ocrStatus" class="desc" style="margin-top:10px"></div>
   `);
   const status = body.querySelector("#ocrStatus");
-  const onProgress = (msg) => {
-    if (!msg) return;
-    status.textContent = msg.status ? `${msg.status}${msg.progress ? ` (${Math.round(msg.progress * 100)}%)` : ""}` : "";
-  };
 
   body.querySelector("#runText").onclick = async (e) => {
-    e.target.disabled = true;
-    body.querySelector("#runSearchable").disabled = true;
+    const other = body.querySelector("#runSearchable");
+    other.disabled = true;
     try {
-      const text = await ocrExtractText(model, { onProgress });
+      const text = await runWithProgress(e.target, async ({ setProgress }) => {
+        const onProgress = (msg) => {
+          if (!msg) return;
+          status.textContent = msg.status ? `${msg.status}${msg.progress ? ` (${Math.round(msg.progress * 100)}%)` : ""}` : "";
+          if (msg.progress) setProgress(msg.progress * 100);
+        };
+        return ocrExtractText(model, { onProgress });
+      });
       downloadBytes(new TextEncoder().encode(text), `${docTitle}_ocr.txt`, "text/plain");
       toast("Extracted text.", { type: "success" });
     } catch (err) {
       console.error(err);
       toast(`OCR failed: ${err.message}`, { type: "error" });
     } finally {
-      e.target.disabled = false;
-      body.querySelector("#runSearchable").disabled = false;
+      other.disabled = false;
       status.textContent = "";
     }
   };
 
   body.querySelector("#runSearchable").onclick = async (e) => {
-    e.target.disabled = true;
-    body.querySelector("#runText").disabled = true;
+    const other = body.querySelector("#runText");
+    other.disabled = true;
     try {
-      await ocrMakeSearchable(model, { onProgress });
+      await runWithProgress(e.target, async ({ setProgress }) => {
+        const onProgress = (msg) => {
+          if (!msg) return;
+          status.textContent = msg.status ? `${msg.status}${msg.progress ? ` (${Math.round(msg.progress * 100)}%)` : ""}` : "";
+          if (msg.progress) setProgress(msg.progress * 100);
+        };
+        return ocrMakeSearchable(model, { onProgress });
+      });
       toast("Pages are now searchable.", { type: "success" });
       showGrid();
     } catch (err) {
       console.error(err);
       toast(`OCR failed: ${err.message}`, { type: "error" });
     } finally {
-      e.target.disabled = false;
-      body.querySelector("#runText").disabled = false;
+      other.disabled = false;
       status.textContent = "";
     }
   };
@@ -406,23 +423,22 @@ function renderExtractTablesDrawer() {
     <button class="btn btn-accent" id="run" style="width:100%;justify-content:center">${icon("table")}<span>Extract</span></button>
   `);
   body.querySelector("#run").onclick = async (e) => {
-    e.target.disabled = true;
     try {
-      const uids = scopeUids();
-      const tables = await extractTables(model, uids);
-      const files = tables.map((t, i) => ({ name: `page_${i + 1}.csv`, bytes: new TextEncoder().encode(tablesToCsv(t)) }));
-      if (files.length === 1) {
-        downloadBytes(files[0].bytes, files[0].name, "text/csv");
-      } else {
-        const zipBlob = buildZip(files);
-        downloadBytes(new Uint8Array(await zipBlob.arrayBuffer()), `${docTitle}_tables.zip`, "application/zip");
-      }
+      await runWithProgress(e.target, async () => {
+        const uids = scopeUids();
+        const tables = await extractTables(model, uids);
+        const files = tables.map((t, i) => ({ name: `page_${i + 1}.csv`, bytes: new TextEncoder().encode(tablesToCsv(t)) }));
+        if (files.length === 1) {
+          downloadBytes(files[0].bytes, files[0].name, "text/csv");
+        } else {
+          const zipBlob = buildZip(files);
+          downloadBytes(new Uint8Array(await zipBlob.arrayBuffer()), `${docTitle}_tables.zip`, "application/zip");
+        }
+      });
       toast("Extracted.", { type: "success" });
     } catch (err) {
       console.error(err);
       toast(`Couldn't extract tables: ${err.message}`, { type: "error" });
-    } finally {
-      e.target.disabled = false;
     }
   };
 }
@@ -434,9 +450,8 @@ function renderExtractImagesDrawer() {
     <button class="btn btn-accent" id="run" style="width:100%;justify-content:center">${icon("fileImage")}<span>Extract</span></button>
   `);
   body.querySelector("#run").onclick = async (e) => {
-    e.target.disabled = true;
     try {
-      const { results, skipped } = await extractImages(model);
+      const { results, skipped } = await runWithProgress(e.target, () => extractImages(model));
       if (!results.length) {
         toast(skipped ? `Found ${skipped} image(s), but none in a supported format.` : "No embedded images found.", { type: "error" });
         return;
@@ -452,8 +467,6 @@ function renderExtractImagesDrawer() {
     } catch (err) {
       console.error(err);
       toast(`Couldn't extract images: ${err.message}`, { type: "error" });
-    } finally {
-      e.target.disabled = false;
     }
   };
 }
@@ -465,16 +478,15 @@ function renderToWordDrawer() {
     <button class="btn btn-accent" id="run" style="width:100%;justify-content:center">${icon("fileWord")}<span>Convert</span></button>
   `);
   body.querySelector("#run").onclick = async (e) => {
-    e.target.disabled = true;
     try {
-      const blob = await toDocxBlob(model);
-      downloadBytes(new Uint8Array(await blob.arrayBuffer()), `${docTitle}.docx`, blob.type);
+      await runWithProgress(e.target, async () => {
+        const blob = await toDocxBlob(model);
+        downloadBytes(new Uint8Array(await blob.arrayBuffer()), `${docTitle}.docx`, blob.type);
+      });
       toast("Converted.", { type: "success" });
     } catch (err) {
       console.error(err);
       toast(`Couldn't convert: ${err.message}`, { type: "error" });
-    } finally {
-      e.target.disabled = false;
     }
   };
 }
@@ -486,27 +498,49 @@ function renderToJpgDrawer() {
     <button class="btn btn-accent" id="run" style="width:100%;justify-content:center">${icon("fileImage")}<span>Convert</span></button>
   `);
   body.querySelector("#run").onclick = async (e) => {
-    e.target.disabled = true;
     try {
-      const dpi = Number(body.querySelector("#f_dpi").value) || 150;
-      const pages = await toJpgPages(model, dpi);
-      if (pages.length === 1) {
-        downloadBytes(new Uint8Array(await pages[0].blob.arrayBuffer()), `${docTitle}.jpg`, "image/jpeg");
-      } else {
-        const files = [];
-        for (const p of pages) files.push({ name: `${docTitle}_page${p.index + 1}.jpg`, bytes: new Uint8Array(await p.blob.arrayBuffer()) });
-        const zipBlob = buildZip(files);
-        downloadBytes(new Uint8Array(await zipBlob.arrayBuffer()), `${docTitle}_jpg.zip`, "application/zip");
-      }
+      await runWithProgress(e.target, async () => {
+        const dpi = Number(body.querySelector("#f_dpi").value) || 150;
+        const pages = await toJpgPages(model, dpi);
+        if (pages.length === 1) {
+          downloadBytes(new Uint8Array(await pages[0].blob.arrayBuffer()), `${docTitle}.jpg`, "image/jpeg");
+        } else {
+          const files = [];
+          for (const p of pages) files.push({ name: `${docTitle}_page${p.index + 1}.jpg`, bytes: new Uint8Array(await p.blob.arrayBuffer()) });
+          const zipBlob = buildZip(files);
+          downloadBytes(new Uint8Array(await zipBlob.arrayBuffer()), `${docTitle}_jpg.zip`, "application/zip");
+        }
+      });
       toast("Converted.", { type: "success" });
     } catch (err) {
       console.error(err);
       toast(`Couldn't convert: ${err.message}`, { type: "error" });
-    } finally {
-      e.target.disabled = false;
     }
   };
 }
 
 updateEmptyState();
 updateHistoryButtons();
+
+// ---------------- PWA: offline + installable ----------------
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch((e) => console.warn("Service worker registration failed:", e));
+}
+
+let deferredInstallPrompt = null;
+const installBtn = $("#installBtn");
+installBtn.innerHTML = `${icon("download")}<span>Install app</span>`;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  installBtn.style.display = "inline-flex";
+});
+installBtn.addEventListener("click", async () => {
+  if (!deferredInstallPrompt) return;
+  installBtn.style.display = "none";
+  deferredInstallPrompt.prompt();
+  await deferredInstallPrompt.userChoice;
+  deferredInstallPrompt = null;
+});
+window.addEventListener("appinstalled", () => { installBtn.style.display = "none"; });

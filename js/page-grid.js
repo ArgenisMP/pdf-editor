@@ -55,6 +55,7 @@ export class PageGrid {
     el.dataset.uid = page.uid;
     el.innerHTML = `
       <div class="page-thumb">
+        <div class="thumb-skeleton"></div>
         <div class="select-dot" title="Select">${icon("check")}</div>
         <div class="quick-actions">
           <button data-action="rotate-left" title="Rotate left">${icon("rotateLeft")}</button>
@@ -99,10 +100,16 @@ export class PageGrid {
     if (!source) return;
     const canvas = await getCachedThumb(source.pdfjsDoc, page.sourceId, page.pageIndex, page.rotation, THUMB_WIDTH);
     const existing = thumb.querySelector("canvas");
+    const skeleton = thumb.querySelector(".thumb-skeleton");
     canvas.style.opacity = "0";
     thumb.appendChild(canvas);
     requestAnimationFrame(() => { canvas.style.transition = `opacity ${220}ms ease-out`; canvas.style.opacity = "1"; });
     if (existing) existing.remove();
+    if (skeleton) {
+      skeleton.classList.add("leaving");
+      skeleton.addEventListener("transitionend", () => skeleton.remove(), { once: true });
+      setTimeout(() => skeleton.remove(), 400);
+    }
     this.relabel();
   }
 

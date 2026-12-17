@@ -17,6 +17,12 @@ nothing to build, no dependencies to install.
 blocks ES module imports from `file://` — e.g. `python3 -m http.server` from
 this folder, then open `http://localhost:8000`.)
 
+It's a PWA: visit it once while online and a service worker caches the app
+shell, so it keeps working with no connection after that (the OCR engine
+caches itself the first time you actually use OCR, not on that first visit).
+Most browsers offer "Add to Home Screen" / "Install" once you've opened it —
+on supported ones there's also an **Install app** button in the top bar.
+
 ## How it's built
 
 Plain HTML/CSS/JavaScript (ES modules, no build step, no bundler) plus a
@@ -63,8 +69,11 @@ editor, not just this one:
   can still turn up the original underneath, so don't rely on this to redact
   something sensitive before sharing the file.
 - **Remove watermark (text)** has the same caveat as Edit text. **Remove
-  watermark (image)** is a true removal — it auto-detects an image repeated
-  across pages and deletes it outright.
+  watermark (image)** auto-detects an image repeated across pages and deletes
+  it from the page outright - gone in every normal viewer - though it can't
+  also strip the now-pointless instruction that used to draw it (same public-API
+  ceiling as above), which a strict PDF validator may flag even though nothing
+  renders from it.
 - **Extract images** only pulls out embedded JPEGs — other encodings (raw
   bitmaps, JPEG2000) aren't decoded yet.
 - **Extract tables** clusters text by whitespace gaps, with no awareness of

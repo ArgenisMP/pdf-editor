@@ -138,6 +138,18 @@ button { font-family: inherit; }
 .btn-icon { padding: 7px; }
 .btn-sm { padding: 4px 9px; font-size: var(--text-xs); }
 
+.btn { position: relative; overflow: hidden; }
+.btn-progress { cursor: progress; }
+.btn-progress-fill {
+  position: absolute;
+  left: 0; bottom: 0;
+  height: 3px;
+  width: 0%;
+  background: rgba(255, 255, 255, 0.7);
+  transition: width 220ms ease-out;
+}
+.btn:not(.btn-accent):not(.btn-primary) .btn-progress-fill { background: rgba(33, 30, 24, 0.3); }
+
 /* ---------------------------------- dropzone / empty state ---------------------------------- */
 
 .dropzone {
@@ -218,6 +230,19 @@ button { font-family: inherit; }
   transition: transform var(--dur-base) var(--ease-in-out);
 }
 
+.thumb-skeleton {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, var(--paper-100) 28%, var(--paper-50) 50%, var(--paper-100) 72%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes skeleton-shimmer {
+  0% { background-position: 150% 0; }
+  100% { background-position: -50% 0; }
+}
+.thumb-skeleton.leaving { animation: none; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+
 .page-thumb .select-dot {
   position: absolute;
   top: 7px; left: 7px;
@@ -233,6 +258,17 @@ button { font-family: inherit; }
 .page-card:hover .select-dot { background: rgba(33,30,24,0.42); }
 .page-card.selected .select-dot { background: var(--accent-600); border-color: var(--accent-600); color: #fff; }
 .select-dot .icon { width: 12px; height: 12px; }
+.select-dot .icon path {
+  stroke-dasharray: 16;
+  stroke-dashoffset: 16;
+  transition: stroke-dashoffset 0ms;
+}
+.page-card.selected .select-dot .icon path {
+  animation: draw-check 260ms var(--ease-out) forwards;
+}
+@keyframes draw-check {
+  to { stroke-dashoffset: 0; }
+}
 
 .page-thumb .quick-actions {
   position: absolute;
@@ -311,7 +347,14 @@ button { font-family: inherit; }
   border-radius: 8px;
   padding: 4px 8px;
   margin-right: 2px;
+  overflow: hidden;
+  display: inline-block;
 }
+.count-roll { display: inline-block; }
+.count-roll-up { animation: roll-up 220ms var(--ease-out); }
+.count-roll-down { animation: roll-down 220ms var(--ease-out); }
+@keyframes roll-up { from { transform: translateY(70%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+@keyframes roll-down { from { transform: translateY(-70%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 .selection-bar button {
   border: none;
   background: transparent;
@@ -330,16 +373,22 @@ button { font-family: inherit; }
 /* ---------------------------------- tool drawer (right side, edit/recognize/convert) ---------------------------------- */
 
 .drawer {
-  width: 340px;
+  width: 0;
   flex-shrink: 0;
-  border-left: 1px solid var(--border);
+  border-left: 1px solid transparent;
   background: var(--surface);
   display: flex;
   flex-direction: column;
-  transform: translateX(100%);
-  transition: transform var(--dur-base) var(--ease-out);
+  overflow: hidden;
+  opacity: 0;
+  transform: scale(0.94);
+  transform-origin: left 50%;
+  transition: width var(--dur-base) var(--ease-out), opacity var(--dur-fast) var(--ease-out),
+              transform var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
 }
-.drawer.open { transform: translateX(0); }
+.drawer.open { width: 340px; border-left-color: var(--border); opacity: 1; transform: scale(1); }
+.drawer.open .drawer-header, .drawer.open .drawer-body { animation: drawer-content-in var(--dur-base) var(--ease-out); }
+@keyframes drawer-content-in { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: none; } }
 .drawer-header {
   padding: var(--sp-4);
   border-bottom: 1px solid var(--border);
@@ -441,6 +490,11 @@ button { font-family: inherit; }
 .toast.leaving { animation: toast-out var(--dur-fast) var(--ease-in-out) forwards; }
 .toast.error { background: var(--danger-600); }
 .toast.success .icon { color: var(--ok-600); }
+.toast.success .icon path {
+  stroke-dasharray: 16;
+  stroke-dashoffset: 16;
+  animation: draw-check 320ms 80ms var(--ease-out) forwards;
+}
 @keyframes toast-in { from { opacity: 0; transform: translateY(10px) scale(0.95); } to { opacity: 1; transform: none; } }
 @keyframes toast-out { to { opacity: 0; transform: translateX(16px); } }
 
@@ -466,6 +520,12 @@ button { font-family: inherit; }
 
 @media (max-width: 760px) {
   html, body { overflow-x: hidden; }
+
+  /* No hover on touch devices, so per-card actions have to just be visible -
+     this replaces a swipe-to-reveal gesture, which would fight with the
+     drag-to-reorder gesture already living on the same card. */
+  .page-thumb .quick-actions, .page-thumb .select-dot { opacity: 1; transform: none; }
+  .quick-actions button { width: 27px; height: 27px; }
 
   .app {
     grid-template-columns: 1fr;

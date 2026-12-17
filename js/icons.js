@@ -29,7 +29,29 @@ const PATHS = {
   spinner: '<circle cx="10" cy="10" r="7" stroke-dasharray="30 14"/>',
 };
 
+// Each hand-drawn path's own visual bounding box rarely lands exactly on the
+// 20x20 grid's center, so icons optically drift (a magnifying glass sitting
+// left of center, a signature sitting high and left, etc.) even though every
+// <svg> box is identically sized. These are measured correction offsets
+// (translate x,y) so every icon's actual ink is centered the same way.
+const OFFSETS = {
+  open: [-0.5, -1],
+  rotateLeft: [0, 1.25],
+  rotateRight: [0, 1.25],
+  duplicate: [0, -0.25],
+  download: [0, 0.25],
+  signature: [-1, -1.8],
+  droplet: [0, 0.15],
+  search: [0.25, 0.25],
+  fileWord: [0, -0.5],
+  fileImage: [0, -0.5],
+  undo: [-0.25, -0.85],
+  redo: [0.25, -0.85],
+};
+
 export function icon(name, { size = 20, className = "" } = {}) {
   const inner = PATHS[name] || "";
-  return `<svg class="icon ${className}" width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+  const [dx, dy] = OFFSETS[name] || [0, 0];
+  const content = dx || dy ? `<g transform="translate(${dx} ${dy})">${inner}</g>` : inner;
+  return `<svg class="icon ${className}" width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${content}</svg>`;
 }

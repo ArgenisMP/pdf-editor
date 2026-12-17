@@ -5,6 +5,7 @@
 import { PDFLib, loadPdfLibDocument } from "./pdf-engine.js";
 import { icon } from "./icons.js";
 import { toast } from "./toast.js";
+import { runWithProgress } from "./util.js";
 
 const { StandardFonts, rgb, degrees } = PDFLib;
 
@@ -227,43 +228,41 @@ export class PageEditor {
   async apply() {
     if (!this.items.length) { toast("Place at least one item first.", { type: "error" }); return; }
     const btn = this.drawerEl.querySelector("#applyBtn");
-    btn.disabled = true;
     try {
-      const doc = await this.model.materialize([this.uid]);
-      const pdfPage = doc.getPage(0);
-      const { width: pageW, height: pageH } = pdfPage.getSize();
-      const helv = await doc.embedFont(StandardFonts.Helvetica);
-      const helvItalic = await doc.embedFont(StandardFonts.HelveticaOblique);
+      await runWithProgress(btn, async () => {
+        const doc = await this.model.materialize([this.uid]);
+        const pdfPage = doc.getPage(0);
+        const helv = await doc.embedFont(StandardFonts.Helvetica);
+        const helvItalic = await doc.embedFont(StandardFonts.HelveticaOblique);
 
-      for (const item of this.items) {
-        const left = parseFloat(item.el.style.left);
-        const top = parseFloat(item.el.style.top);
-        if (item.kind === "text") {
-          const { x, y } = this.toPdfPoint(left, top + item.data.size);
-          pdfPage.drawText(sanitize(item.data.text), {
-            x, y,
-            size: item.data.size / this.scale,
-            font: item.data.italic ? helvItalic : helv,
-            color: hexToRgb(item.data.color),
-          });
-        } else {
-          const bytes = dataUrlToBytes(item.data.dataUrl);
-          const image = item.data.mime === "image/png" || item.data.dataUrl.startsWith("data:image/png")
-            ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
-          const w = item.w / this.scale, h = item.h / this.scale;
-          const { x, y } = this.toPdfPoint(left, top + item.h);
-          pdfPage.drawImage(image, { x, y, width: w, height: h });
+        for (const item of this.items) {
+          const left = parseFloat(item.el.style.left);
+          const top = parseFloat(item.el.style.top);
+          if (item.kind === "text") {
+            const { x, y } = this.toPdfPoint(left, top + item.data.size);
+            pdfPage.drawText(sanitize(item.data.text), {
+              x, y,
+              size: item.data.size / this.scale,
+              font: item.data.italic ? helvItalic : helv,
+              color: hexToRgb(item.data.color),
+            });
+          } else {
+            const bytes = dataUrlToBytes(item.data.dataUrl);
+            const image = item.data.mime === "image/png" || item.data.dataUrl.startsWith("data:image/png")
+              ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+            const w = item.w / this.scale, h = item.h / this.scale;
+            const { x, y } = this.toPdfPoint(left, top + item.h);
+            pdfPage.drawImage(image, { x, y, width: w, height: h });
+          }
         }
-      }
 
-      await this.model.replacePageContent(this.uid, doc);
+        await this.model.replacePageContent(this.uid, doc);
+      });
       toast("Applied.", { type: "success" });
       this.hooks?.onClose?.();
     } catch (e) {
       console.error(e);
       toast(`Couldn't apply changes: ${e.message}`, { type: "error" });
-    } finally {
-      btn.disabled = false;
     }
   }
 
