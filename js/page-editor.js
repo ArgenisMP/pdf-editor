@@ -122,22 +122,49 @@ export class PageEditor {
       <p class="desc">Draw your signature, or upload an image of it, then click the page to place it.</p>
       <div class="field">
         <label>Draw</label>
-        <canvas id="sigPad" width="300" height="120" style="width:100%;height:120px;border:1px solid var(--border);border-radius:var(--radius-sm);background:#fff;touch-action:none;cursor:crosshair"></canvas>
+        <canvas id="sigPad" style="width:100%;height:120px;display:block;border:1px solid var(--border);border-radius:var(--radius-sm);background:#fff;touch-action:none;cursor:crosshair"></canvas>
         <div style="margin-top:6px"><button class="btn btn-sm" id="sigClear">Clear</button></div>
       </div>
       <div class="field"><label>…or upload an image</label><input type="file" id="f_sig_image" accept="image/*"></div>
     `);
     const sigCanvas = body.querySelector("#sigPad");
     const sctx = sigCanvas.getContext("2d");
-    sctx.lineWidth = 2.2; sctx.lineCap = "round"; sctx.strokeStyle = "#1a1a8c";
+
+    // The canvas's CSS size (how big it's drawn on screen) and its backing
+    // pixel buffer (its width/height attributes) are two different things.
+    // Left default, the buffer stays 300x150 while the element is stretched
+    // by CSS to whatever width the drawer actually has - so a pointer
+    // position in CSS pixels (offsetX/Y) landed in the wrong spot on the
+    // buffer, distorted by however far those two sizes were apart. A
+    // ResizeObserver keeps the buffer matched to the real displayed size
+    // (times devicePixelRatio, so strokes stay crisp on high-DPI screens),
+    // and also catches the drawer's own open/resize transition instead of
+    // racing it.
+    const applyPenStyle = () => { sctx.lineWidth = 2.2; sctx.lineCap = "round"; sctx.lineJoin = "round"; sctx.strokeStyle = "#1a1a8c"; };
+    const resizeObserver = new ResizeObserver(() => {
+      const rect = sigCanvas.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) return;
+      const dpr = window.devicePixelRatio || 1;
+      sigCanvas.width = Math.round(rect.width * dpr);
+      sigCanvas.height = Math.round(rect.height * dpr);
+      sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      applyPenStyle();
+    });
+    resizeObserver.observe(sigCanvas);
+
     let drawing = false, last = null;
-    sigCanvas.addEventListener("pointerdown", (e) => { drawing = true; last = [e.offsetX, e.offsetY]; });
+    sigCanvas.addEventListener("pointerdown", (e) => {
+      drawing = true;
+      last = [e.offsetX, e.offsetY];
+      try { sigCanvas.setPointerCapture(e.pointerId); } catch { /* unsupported in this context; drawing still works */ }
+    });
     sigCanvas.addEventListener("pointermove", (e) => {
       if (!drawing) return;
       sctx.beginPath(); sctx.moveTo(...last); sctx.lineTo(e.offsetX, e.offsetY); sctx.stroke();
       last = [e.offsetX, e.offsetY];
     });
-    window.addEventListener("pointerup", () => { drawing = false; });
+    sigCanvas.addEventListener("pointerup", () => { drawing = false; });
+    sigCanvas.addEventListener("pointercancel", () => { drawing = false; });
     body.querySelector("#sigClear").addEventListener("click", () => sctx.clearRect(0, 0, sigCanvas.width, sigCanvas.height));
 
     const fileInput = body.querySelector("#f_sig_image");
