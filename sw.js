@@ -6,7 +6,7 @@
 // string is what makes the browser notice sw.js itself changed, install a
 // new worker, and (via the "activate" handler below) throw out the old
 // cache instead of quietly keeping serving it forever.
-const CACHE_NAME = "folio-v2";
+const CACHE_NAME = "folio-v3";
 
 const PRECACHE_URLS = [
   "./",

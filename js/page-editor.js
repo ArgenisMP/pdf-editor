@@ -63,7 +63,7 @@ export class PageEditor {
 
   renderDrawer() {
     const t = this.tool;
-    const title = { "add-text": "Add text", "add-image": "Add image", "sign-image": "Sign", "sign-text": "Sign" }[t] || "Edit";
+    const title = { "add-text": "Add text", "add-image": "Add image", "sign-image": "Sign" }[t] || "Edit";
     this.drawerEl.classList.add("open");
     this.drawerEl.innerHTML = `
       <div class="drawer-header"><h2>${title}</h2></div>
@@ -74,7 +74,6 @@ export class PageEditor {
     if (t === "add-text") this.renderAddTextForm(body);
     else if (t === "add-image") this.renderAddImageForm(body);
     else if (t === "sign-image") this.renderSignImageForm(body);
-    else if (t === "sign-text") this.renderSignTextForm(body);
 
     const applyWrap = document.createElement("div");
     applyWrap.style.marginTop = "var(--sp-4)";
@@ -119,14 +118,20 @@ export class PageEditor {
 
   renderSignImageForm(body) {
     body.insertAdjacentHTML("beforeend", `
-      <p class="desc">Draw your signature, or upload an image of it, then click the page to place it.</p>
+      <p class="desc">Draw your signature, upload an image of it, or just type your name - then click
+      the page to place whichever one you used.</p>
       <div class="field">
         <label>Draw</label>
         <canvas id="sigPad" style="width:100%;height:120px;display:block;border:1px solid var(--border);border-radius:var(--radius-sm);background:#fff;touch-action:none;cursor:crosshair"></canvas>
         <div style="margin-top:6px"><button class="btn btn-sm" id="sigClear">Clear</button></div>
       </div>
       <div class="field"><label>…or upload an image</label><input type="file" id="f_sig_image" accept="image/*"></div>
+      <div class="field"><label>…or type your name</label><input type="text" id="f_sig_name" placeholder="Your name"></div>
+      <div class="field" id="sigNameSizeField" style="display:none"><label>Size</label><input type="number" id="f_sig_name_size" value="28" min="10" max="72"></div>
     `);
+    const nameInput = body.querySelector("#f_sig_name");
+    const nameSizeField = body.querySelector("#sigNameSizeField");
+    nameInput.addEventListener("input", () => { nameSizeField.style.display = nameInput.value.trim() ? "" : "none"; });
     const sigCanvas = body.querySelector("#sigPad");
     const sctx = sigCanvas.getContext("2d");
 
@@ -168,30 +173,30 @@ export class PageEditor {
     body.querySelector("#sigClear").addEventListener("click", () => sctx.clearRect(0, 0, sigCanvas.width, sigCanvas.height));
 
     const fileInput = body.querySelector("#f_sig_image");
+    const hasInk = () => {
+      const data = sctx.getImageData(0, 0, sigCanvas.width, sigCanvas.height).data;
+      for (let i = 3; i < data.length; i += 4) if (data[i] > 10) return true;
+      return false;
+    };
     this.setPlacementHandler(async (x, y) => {
+      const typedName = nameInput.value.trim();
+      if (typedName) {
+        const size = Number(body.querySelector("#f_sig_name_size").value) || 28;
+        this.addItem("text", x, y, { text: typedName, size, color: "#1a1a8c", italic: true });
+        return;
+      }
       let dataUrl, w = 180, h = 72;
       if (fileInput.files[0]) {
         dataUrl = await fileToDataUrl(fileInput.files[0]);
         const dims = await imageDimensions(dataUrl);
         w = Math.min(220, dims.w); h = w * (dims.h / dims.w);
-      } else {
+      } else if (hasInk()) {
         dataUrl = sigCanvas.toDataURL("image/png");
+      } else {
+        toast("Draw, upload, or type a name first.", { type: "error" });
+        return;
       }
       this.addItem("image", x, y, { dataUrl, mime: "image/png" }, w, h);
-    });
-  }
-
-  renderSignTextForm(body) {
-    body.insertAdjacentHTML("beforeend", `
-      <p class="desc">Type your name, then click the page to place it.</p>
-      <div class="field"><label>Name</label><input type="text" id="f_name" placeholder="Your name"></div>
-      <div class="field"><label>Size</label><input type="number" id="f_size" value="28" min="10" max="72"></div>
-    `);
-    this.setPlacementHandler((x, y) => {
-      const text = body.querySelector("#f_name").value.trim();
-      if (!text) { toast("Type a name first.", { type: "error" }); return; }
-      const size = Number(body.querySelector("#f_size").value) || 28;
-      this.addItem("text", x, y, { text, size, color: "#1a1a8c", italic: true });
     });
   }
 

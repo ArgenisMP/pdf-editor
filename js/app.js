@@ -209,6 +209,11 @@ function showGrid() {
   gridScroll.style.display = "";
   drawer.classList.remove("open");
   selectionBar.style.display = "";
+  // Otherwise the page you just finished editing stays selected, and picking
+  // a *different* page for the next sign/add-text/add-image silently fails
+  // (now two pages are selected, which breaks the "exactly one" requirement)
+  // instead of just letting you pick the new one.
+  grid.clearSelection();
   updateEmptyState();
 }
 
