@@ -518,7 +518,11 @@ button { font-family: inherit; }
 
 /* ---------------------------------- small screens ---------------------------------- */
 
-@media (max-width: 760px) {
+/* A plain max-width catches portrait phones, but a phone turned sideways is
+   often wider than that - so this also fires for any touch/no-hover device
+   (a phone or tablet) up to a generous width, which a width check alone
+   would miss in landscape. */
+@media (max-width: 760px), (hover: none) and (pointer: coarse) and (max-width: 1000px) {
   html, body { overflow-x: hidden; }
 
   /* No hover on touch devices, so per-card actions have to just be visible -
@@ -526,6 +530,24 @@ button { font-family: inherit; }
      drag-to-reorder gesture already living on the same card. */
   .page-thumb .quick-actions, .page-thumb .select-dot { opacity: 1; transform: none; }
   .quick-actions button { width: 27px; height: 27px; }
+
+  /* Touch devices can't just press-and-drag anywhere on a card - a thumb
+     doing that over a long list is trying to scroll, not reorder. So on
+     touch, only this handle (not the whole card) starts a drag; the rest
+     of the card is free for normal scrolling. Make it a real-sized, always-
+     visible grab target instead of the small hover-only corner icon. */
+  .page-thumb .drag-handle {
+    opacity: 1;
+    bottom: 4px; right: 4px;
+    width: 32px; height: 32px;
+    background: rgba(255, 255, 255, 0.88);
+    border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: var(--shadow-sm);
+    color: var(--ink-800);
+    touch-action: none;
+  }
+  .page-thumb .drag-handle .icon { width: 18px; height: 18px; }
 
   .app {
     grid-template-columns: 1fr;
@@ -559,18 +581,18 @@ button { font-family: inherit; }
   .grid-scroll { padding: var(--sp-4) var(--sp-3); }
   .page-grid { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: var(--sp-3); }
 
-  .drawer {
+  .drawer, .drawer.open {
     position: fixed;
     left: 0; right: 0; bottom: 0; top: auto;
     width: auto;
     max-height: 48vh;
     z-index: 60;
-    transform: translateY(100%);
     border-left: none;
     border-top: 1px solid var(--border);
     border-radius: 18px 18px 0 0;
     box-shadow: var(--shadow-lg);
   }
+  .drawer { transform: translateY(100%); }
   .drawer.open { transform: translateY(0); }
   .drawer-body { max-height: calc(48vh - 56px); }
 

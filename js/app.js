@@ -525,7 +525,18 @@ updateHistoryButtons();
 // ---------------- PWA: offline + installable ----------------
 
 if ("serviceWorker" in navigator) {
+  // "controllerchange" also fires on this tab's very first-ever activation
+  // (no controller -> a controller), which needs no reload since the page
+  // already loaded fresh over the network. Only an update (a controller
+  // already in charge -> a newer one) means this tab is running stale files.
+  const hadControllerAlready = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register("sw.js").catch((e) => console.warn("Service worker registration failed:", e));
+  let refreshedOnce = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (refreshedOnce || !hadControllerAlready) return;
+    refreshedOnce = true;
+    location.reload();
+  });
 }
 
 let deferredInstallPrompt = null;

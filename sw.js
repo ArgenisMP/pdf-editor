@@ -2,7 +2,11 @@
 // offline after the first visit. Everything else (including the lazily-loaded
 // OCR engine) is cached the first time it's actually fetched, so a visitor
 // who never uses OCR doesn't pay for those ~7MB up front.
-const CACHE_NAME = "folio-v1";
+// Bump this on every deploy that changes any precached file. Changing this
+// string is what makes the browser notice sw.js itself changed, install a
+// new worker, and (via the "activate" handler below) throw out the old
+// cache instead of quietly keeping serving it forever.
+const CACHE_NAME = "folio-v2";
 
 const PRECACHE_URLS = [
   "./",

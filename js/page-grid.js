@@ -209,6 +209,12 @@ export class PageGrid {
   onPointerDown(e, el) {
     if (e.button !== 0) return;
     if (e.target.closest("button, .select-dot")) return;
+    // On touch, a press-and-drag anywhere on a card reads as "scroll the
+    // list", not "reorder this page" - especially once you have to scroll
+    // past several pages to find the one you want. So touch can only start
+    // a drag from the handle; everything else on the card stays scrollable.
+    // Mouse/pen keep whole-card dragging (no such conflict with a scrollbar).
+    if (e.pointerType === "touch" && !e.target.closest(".drag-handle")) return;
     e.preventDefault();
 
     const rect = el.getBoundingClientRect();
