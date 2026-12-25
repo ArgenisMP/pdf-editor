@@ -2,15 +2,17 @@
 // source PDFs. Reordering, rotating and deleting only change the list, so they
 // are instant and undoable; a real PDF is assembled when it's needed.
 import { openPdfJs, viewRotation } from "./pdf.js";
-import { assemble, collectGarbage } from "./assemble.js";
+import { assemble, collectGarbage, trimResources } from "./assemble.js";
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const MAX_HISTORY = 30;
-const MAX_HELD_BYTES = 200 * 1024 * 1024;
+// Phones kill pages that hold too much, so keep less undo there.
+const MAX_HELD_BYTES = (globalThis.matchMedia?.("(pointer: coarse)").matches ? 80 : 200) * 1024 * 1024;
 
 export class DocumentModel {
   constructor() {
-    this.sources = new Map(); // id -> { id, name, bytes, pdfjs, pageCount }
+    this.sources = new Map(); // id -> { id, name, bytes, pdfjs (opened when needed), pageCount }
+    this.id = null; // the open document
     this.pages = []; // { uid, sourceId, pageIndex, rotation }
     this.history = [];
     this.future = [];
@@ -30,14 +32,16 @@ export class DocumentModel {
   page(id) { return this.pages[this.index(id)]; }
 
   async createSource(bytes, name, id = uid()) {
-    const pdfjs = await openPdfJs(bytes);
-    const source = { id, name, bytes, pdfjs, pageCount: pdfjs.numPages };
+    const pdfjs = openPdfJs(bytes);
+    const source = { id, name, bytes, pdfjs, pageCount: (await pdfjs).numPages };
     this.sources.set(id, source);
     return source;
   }
 
   async pdfPage(entry) {
-    return this.sources.get(entry.sourceId).pdfjs.getPage(entry.pageIndex + 1);
+    const source = this.sources.get(entry.sourceId);
+    source.pdfjs ||= openPdfJs(source.bytes);
+    return (await source.pdfjs).getPage(entry.pageIndex + 1);
   }
 
   async rotationOf(entry) {
@@ -59,15 +63,30 @@ export class DocumentModel {
     const held = (ids) => [...ids].reduce((s, id) => s + (this.sources.get(id)?.bytes.length || 0), 0);
     let ids = referenced();
     while (this.history.length > 3 && held(ids) > MAX_HELD_BYTES) { this.history.shift(); ids = referenced(); }
+    const showing = new Set(this.pages.map((p) => p.sourceId));
     for (const [id, source] of this.sources) {
-      if (!ids.has(id)) { source.pdfjs.loadingTask?.destroy(); this.sources.delete(id); }
+      // Sources only undo can bring back keep their bytes but not their reader.
+      if (!showing.has(id)) this.close(source);
+      if (!ids.has(id)) this.sources.delete(id);
     }
+  }
+
+  close(source) {
+    source.pdfjs?.then((pdfjs) => pdfjs.loadingTask.destroy(), () => {});
+    source.pdfjs = null;
   }
 
   async insert(bytes, name, at = this.pages.length) {
     const source = await this.createSource(bytes, name);
     const added = Array.from({ length: source.pageCount }, (_, i) => ({ uid: uid(), sourceId: source.id, pageIndex: i, rotation: 0 }));
-    this.commit([...this.pages.slice(0, at), ...added, ...this.pages.slice(at)]);
+    if (this.isEmpty) {
+      // Opening a document isn't something to "undo": it would empty the screen.
+      this.id = uid() + uid();
+      this.history = [];
+      this.future = [];
+      this.pages = added;
+      this.emit();
+    } else this.commit([...this.pages.slice(0, at), ...added, ...this.pages.slice(at)]);
     return added.map((p) => p.uid);
   }
 
@@ -141,7 +160,9 @@ export class DocumentModel {
   /** Swaps in new content for the given pages; `doc` holds them in the same order. */
   async replacePages(uids, doc) {
     await doc.flush();
-    collectGarbage(doc); // whatever was just removed must not linger in the file
+    // Whatever was just removed must not linger in the file.
+    doc.getPages().forEach((page) => trimResources(doc, page));
+    collectGarbage(doc);
     const source = await this.createSource(await doc.save(), "edited");
     const position = new Map(uids.map((id, i) => [id, i]));
     this.commit(this.pages.map((p) => (position.has(p.uid) ? { uid: p.uid, sourceId: source.id, pageIndex: position.get(p.uid), rotation: 0 } : p)));
@@ -153,8 +174,9 @@ export class DocumentModel {
   }
 
   reset() {
-    for (const source of this.sources.values()) source.pdfjs.loadingTask?.destroy();
+    for (const source of this.sources.values()) this.close(source);
     this.sources.clear();
+    this.id = null;
     this.pages = [];
     this.history = [];
     this.future = [];
@@ -165,6 +187,7 @@ export class DocumentModel {
   serialize() {
     const ids = new Set(this.pages.map((p) => p.sourceId));
     return {
+      id: this.id,
       title: this.title,
       pages: this.pages,
       sources: [...ids].map((id) => { const s = this.sources.get(id); return { id, name: s.name, bytes: s.bytes }; }),
@@ -172,6 +195,7 @@ export class DocumentModel {
   }
 
   async restore(data) {
+    this.id = data.id || uid() + uid();
     for (const s of data.sources) await this.createSource(s.bytes, s.name, s.id);
     this.title = data.title;
     this.pages = data.pages.filter((p) => this.sources.has(p.sourceId));

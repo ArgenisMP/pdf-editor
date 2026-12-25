@@ -1,13 +1,13 @@
 // The app shell: opening files, the page grid, menus, saving, offline support.
 import { DocumentModel } from "./core/model.js";
-import { saveSession, loadSession, clearSession } from "./core/store.js";
+import { saveDoc, loadDoc, listDocs, deleteDoc, saveDraft, loadDraft, loadOldSession, dropOldSession, claim } from "./core/store.js";
 import { PageGrid } from "./ui/grid.js";
 import { Viewer } from "./viewer/viewer.js";
 import { h } from "./ui/dom.js";
 import { icon } from "./ui/icons.js";
 import { toast } from "./ui/toast.js";
 import { openSheet, closeSheet, ask } from "./ui/sheet.js";
-import { safeName } from "./ui/files.js";
+import { safeName, pickFiles } from "./ui/files.js";
 import { addFiles, openFromDevice, scanWithCamera, addBlankPage } from "./tools/open.js";
 import { saveSheet, splitSheet } from "./tools/save.js";
 import { wordSheet, imageExportSheet, textSheet, tablesSheet, picturesSheet } from "./tools/convert.js";
@@ -21,7 +21,13 @@ const grid = new PageGrid($("#scroller"), $("#grid"), model, {
   open: (uid, from) => viewer.open(uid, { from }),
   selection: renderSelection,
   remove: removePages,
+  failed: () => {
+    if (failureShown) return;
+    failureShown = true;
+    toast("Some pages can't be shown on this device. Updating your browser or phone software usually fixes it.", { type: "error", duration: 10000 });
+  },
 });
+let failureShown = false;
 
 // ---------------- the tools, shared by the sidebar and the "All tools" sheet ----------------
 
@@ -30,6 +36,17 @@ const needsDocument = (run) => () => {
   run(grid.selected.size ? grid.selectedUids() : null);
 };
 const onPage = (tool) => needsDocument((uids) => viewer.open(uids?.[0] || grid.currentUid(), { tool }));
+
+/** Opens the first page that has something to fill in, starting from what's on screen. */
+async function openForm() {
+  const start = Math.max(0, model.index(grid.currentUid()));
+  for (let i = 0; i < model.pages.length; i++) {
+    const entry = model.pages[(start + i) % model.pages.length];
+    const annotations = await (await model.pdfPage(entry)).getAnnotations();
+    if (annotations.some((a) => a.subtype === "Widget" && !a.readOnly && !a.pushButton)) return viewer.open(entry.uid);
+  }
+  toast("This PDF has no form fields. Use Add text to write on the page.");
+}
 
 const GROUPS = [
   ["Edit", [
@@ -40,6 +57,7 @@ const GROUPS = [
     ["highlight", "Highlight", onPage("highlight")],
     ["image", "Add image", onPage("image")],
     ["redact", "Redact", onPage("redact")],
+    ["form", "Fill form", needsDocument(() => openForm())],
     ["search", "Find & replace", needsDocument((uids) => findSheet(model, uids))],
   ]],
   ["Pages", [
@@ -99,7 +117,9 @@ function addSheet() {
         model.isEmpty ? null : h("p.hint", {}, selected.length ? `New pages go after page ${at}.` : "New pages go at the end."),
         option("file", "PDF or pictures", "Merge files from this device", () => openFromDevice(model, { at })),
         option("camera", "Scan with camera", "Photograph a paper document", () => scanWithCamera(model, { at })),
-        model.isEmpty ? null : option("plus", "Blank page", "Same size as the page before it", () => addBlankPage(model, at)));
+        model.isEmpty ? null : option("plus", "Blank page", "Same size as the page before it", () => addBlankPage(model, at)),
+        model.isEmpty ? null : h("h3", {}, "Or work on something else"),
+        model.isEmpty ? null : option("file", "Open a different PDF", `“${model.title}” stays under Recent`, openAnother));
     },
   });
 }
@@ -121,21 +141,117 @@ titleButton.onclick = needsDocument(() => openSheet({
     const name = h("input.input", { value: model.title, autocomplete: "off" });
     body.append(h("form", { onsubmit: (e) => { e.preventDefault(); model.title = safeName(name.value); sheet.close(); model.emit(); } },
       h("label.field-label", {}, "Name", name), h("button.btn.accent.block", { type: "submit" }, "Rename")),
-      h("button.btn.block.danger-text", { onclick: () => { sheet.close(); closeDocument(); } }, "Close this PDF"));
+      h("button.btn.block", { onclick: () => { sheet.close(); openAnother(); } }, "Open a different PDF"),
+      h("button.btn.block", { onclick: () => { sheet.close(); closeDocument(); } }, "Close"),
+      h("p.hint", {}, "Closing keeps this document under Recent on this device."));
   },
 }));
 
+// ---------------- documents: switching, closing, recent ----------------
+
+let held = { id: null, release: null }; // the lock on the document in this tab
+const remember = (id) => {
+  for (const storage of [localStorage, sessionStorage]) {
+    try { id ? storage.setItem("folio.doc", id) : storage.removeItem("folio.doc"); } catch { /* private browsing */ }
+  }
+};
+
+/** Makes `id` this tab's document, letting go of the previous one. */
+function hold(id, release = null) {
+  held.release?.();
+  held = { id, release };
+  remember(id);
+}
+
+/** Keeps the lock and the "last opened" pointer on whatever is on screen. */
+function track() {
+  if (model.id === held.id) return;
+  hold(model.id);
+  if (!held.id) return;
+  const mine = held;
+  claim(mine.id).then((free) => (held === mine ? (mine.release = free) : free?.()));
+}
+
+/** Puts a stored document on screen. Returns false if another tab is using it. */
+async function show(id) {
+  const free = await claim(id);
+  if (!free) return false;
+  try {
+    const data = await loadDoc(id);
+    if (!data) throw new Error("its copy is no longer on this device");
+    hold(id, free); // before restoring, so the lock isn't asked for twice
+    await model.restore(data);
+    return true;
+  } catch (e) {
+    free();
+    held = { id: null, release: null };
+    model.reset();
+    throw e;
+  }
+}
+
+/** Puts the current document away (it stays under Recent). Resolves false to stay. */
 async function closeDocument() {
-  if (model.canUndo && !(await ask({ title: "Close PDF?", message: "Changes you haven't saved will be lost.", confirm: "Close", danger: true }))) return;
+  if (model.isEmpty && !model.canUndo) return true;
+  if (viewer.isOpen && !(await viewer.close())) return false;
+  if (!(await persist()) && !(await ask({ title: "Close anyway?", message: "This device couldn't keep a copy, so unsaved changes will be lost.", confirm: "Close", danger: true }))) return false;
   grid.setSelecting(false);
   model.reset();
-  clearSession().catch(() => {});
+  return true;
+}
+
+/** Opens files as their own document, never mixed into the one on screen. */
+async function openFresh(files) {
+  closeSheet();
+  const previous = model.isEmpty ? null : model.title;
+  if (!(await closeDocument())) return;
+  const added = await addFiles(model, files);
+  if (previous && added.length) toast(`“${previous}” is under Recent.`);
+}
+
+async function openAnother() {
+  const files = await pickFiles({ accept: "application/pdf,.pdf,image/*", multiple: true });
+  if (files.length) openFresh(files);
+}
+
+async function openRecent(id) {
+  try {
+    if (!(await show(id))) return toast("That document is open in another tab.", { type: "error" });
+    await restoreDraft();
+  } catch (e) {
+    toast(`Couldn't open it: ${e.message}`, { type: "error" });
+  }
+}
+
+async function showRecent() {
+  const holder = $("#recent");
+  let docs = [];
+  try { docs = await listDocs(); } catch (e) { console.warn("No recent documents:", e); }
+  if (!model.isEmpty) return;
+  holder.hidden = !docs.length;
+  const when = (t) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  holder.replaceChildren(h("h2", {}, "Recent"), ...docs.map((doc) => h("div.recent-item", {},
+    h("button.recent-open", { onclick: () => openRecent(doc.id) },
+      h("strong", {}, doc.title),
+      h("span", {}, `${doc.pages.length} page${doc.pages.length > 1 ? "s" : ""} · ${when(doc.updatedAt)}`)),
+    h("button.icon-btn", {
+      "aria-label": `Delete ${doc.title}`, html: icon("trash", 18),
+      onclick: async () => {
+        if (!(await ask({ title: "Delete from this device?", message: `“${doc.title}” will be removed from Recent. Files you've saved or shared are not affected.`, confirm: "Delete", danger: true }))) return;
+        const free = await claim(doc.id);
+        if (!free) return toast("That document is open in another tab.", { type: "error" });
+        await deleteDoc(doc.id);
+        free();
+        showRecent();
+      },
+    }))));
 }
 
 // ---------------- selection bar ----------------
 
 function removePages(uids) {
   const n = uids.length;
+  if (n >= model.pages.length) return toast("A PDF needs at least one page. To put this one away, close it.", { action: "Close", onAction: closeDocument });
   model.remove(uids);
   toast(`Deleted ${n} page${n > 1 ? "s" : ""}.`, { action: "Undo", onAction: () => model.undo() });
 }
@@ -179,16 +295,34 @@ function renderSelection() {
 // ---------------- keeping the screen in step with the document ----------------
 
 let saveTimer = 0;
-const persist = () => {
+let saveFailed = false;
+let writing = Promise.resolve(true);
+
+/** Writes the document to this device now. Resolves false if it couldn't. */
+function persist() {
   clearTimeout(saveTimer);
   saveTimer = 0;
-  const work = model.isEmpty ? clearSession() : saveSession(model.serialize());
-  work.catch((e) => console.warn("Couldn't keep a copy on this device:", e));
-};
+  if (model.isEmpty) return writing;
+  const data = model.serialize();
+  writing = writing.then(async () => {
+    try {
+      await saveDoc(data);
+      saveFailed = false;
+      return true;
+    } catch (e) {
+      console.warn("Couldn't keep a copy on this device:", e);
+      if (!saveFailed) toast("This device couldn't keep a copy. Save your file before leaving.", { type: "error", duration: 10000 });
+      saveFailed = true;
+      return false;
+    }
+  });
+  return writing;
+}
 
 function update() {
   const empty = model.isEmpty;
   if (empty) grid.selecting = false;
+  track();
   document.body.classList.toggle("empty", empty);
   $("#welcome").hidden = !empty;
   grid.render();
@@ -199,10 +333,45 @@ function update() {
   undoButton.disabled = !model.canUndo;
   redoButton.disabled = !model.canRedo;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(persist, 500);
+  saveTimer = 0;
+  if (empty) writing.then(showRecent);
+  else saveTimer = setTimeout(persist, 500);
 }
 model.on(update);
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && saveTimer) persist(); });
+
+// Things placed on a page but not yet written into it.
+let draft = null; // { id, value } waiting to be written
+let draftTimer = 0;
+async function writeDraft() {
+  clearTimeout(draftTimer);
+  if (!draft) return;
+  const { id, value } = draft;
+  draft = null;
+  // Only forget a draft once the page it went into is safely stored.
+  if (!value && !(await persist())) return;
+  await saveDraft(id, value).catch((e) => console.warn("Couldn't keep unfinished changes:", e));
+}
+viewer.hooks.draft = (value) => {
+  if (!model.id) return;
+  draft = { id: model.id, value };
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(writeDraft, value ? 300 : 50);
+};
+
+async function restoreDraft() {
+  const saved = await loadDraft(model.id).catch(() => null);
+  if (!saved || !model.page(saved.pageUid)) return;
+  await viewer.open(saved.pageUid);
+  viewer.loadDraft(saved);
+  toast("Your unfinished changes are back.");
+}
+
+const flush = () => {
+  writeDraft();
+  if (saveTimer) persist();
+};
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
+addEventListener("pagehide", flush);
 
 // ---------------- welcome screen, drag & drop, keyboard ----------------
 
@@ -276,7 +445,7 @@ function registerServiceWorker() {
     const offer = (worker) => toast("A new version of Folio is ready.", {
       action: "Update",
       duration: 15000,
-      onAction: async () => { if (saveTimer) persist(); reloadWanted = true; worker.postMessage("activate"); },
+      onAction: async () => { await writeDraft(); await persist(); reloadWanted = true; worker.postMessage("activate"); },
     });
     if (!registration) return;
     if (registration.waiting && sw.controller) offer(registration.waiting);
@@ -299,26 +468,37 @@ async function takeSharedFiles() {
     files.push(new File([await response.blob()], name, { type: response.headers.get("content-type") || "" }));
     await cache.delete(request);
   }
-  if (files.length) await addFiles(model, files);
+  if (files.length) await openFresh(files);
+}
+
+/** Brings back what was on screen last time, unless another tab is using it. */
+async function resume() {
+  const old = await loadOldSession();
+  if (old?.pages?.length) {
+    await model.restore(old);
+    if (await persist()) await dropOldSession();
+    return true;
+  }
+  const id = sessionStorage.getItem("folio.doc") || localStorage.getItem("folio.doc");
+  return id ? show(id) : false;
 }
 
 async function start() {
   document.body.classList.add("empty");
-  update();
-  clearTimeout(saveTimer); // don't wipe the saved copy before reading it
-  saveTimer = 0;
+  const shared = new URLSearchParams(location.search).has("shared");
   try {
-    const data = await loadSession();
-    if (data?.pages?.length && model.isEmpty) {
-      await model.restore(data);
-      toast("Picked up where you left off.", { action: "Start fresh", onAction: closeDocument });
+    // A file arriving from another app starts its own document.
+    if (!shared && (await resume())) {
+      toast("Picked up where you left off.", { action: "Close", onAction: closeDocument });
+      await restoreDraft();
     }
   } catch (e) {
     console.warn("Couldn't restore the last document:", e);
   }
+  if (model.isEmpty) update();
   await takeSharedFiles();
   window.launchQueue?.setConsumer(async (params) => {
-    if (params.files?.length) addFiles(model, await Promise.all(params.files.map((f) => f.getFile())));
+    if (params.files?.length) openFresh(await Promise.all(params.files.map((f) => f.getFile())));
   });
   document.body.classList.add("ready");
 }

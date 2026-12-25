@@ -68,8 +68,32 @@ export class Viewer {
     this.root = h("div.viewer", { hidden: true, role: "dialog", "aria-label": "Page editor" }, bar, h("div.stage-wrap", {}, this.stage, this.hint), this.options, this.toolbar);
     document.body.append(this.root);
     this.bindStage();
-    addEventListener("resize", () => this.isOpen && this.entry && this.fit(false));
+    addEventListener("resize", () => this.resized());
     addEventListener("keydown", (e) => this.key(e));
+  }
+
+  /**
+   * The phone keyboard and address bar change only the height; refitting then
+   * would shrink the page under the person's fingers. Refit on a real change of width.
+   */
+  resized() {
+    if (!this.isOpen || !this.entry) return;
+    const width = this.stage.clientWidth;
+    if (width !== this.stageWidth) this.fit(false);
+    else this.editing?.scrollIntoView({ block: "center", inline: "nearest" });
+  }
+
+  /** Reports what's placed but not yet written, so it can survive a reload. */
+  emitDraft() {
+    this.hooks.draft?.(this.dirty
+      ? { pageUid: this.uid, objects: this.objects.filter((o) => o.type !== "text" || o.text.trim()), form: [...this.form.values()] }
+      : null);
+  }
+
+  loadDraft({ objects, form }) {
+    this.objects = objects.map((o) => ({ ...o, id: nextId++ }));
+    this.form = new Map(form.map((v) => [v.name, v]));
+    this.refresh();
   }
 
   // ---------------- opening, paging, closing ----------------
@@ -84,6 +108,7 @@ export class Viewer {
     this.tool = "select";
     await this.show(uid, from);
     if (tool && this.isOpen) this.pickTool(tool);
+    else if (this.isOpen) this.setTool("select");
   }
 
   async show(uid, from) {
@@ -118,12 +143,16 @@ export class Viewer {
     }
     const widgets = (await this.page.getAnnotations()).filter((a) => a.subtype === "Widget" && !a.readOnly && !a.pushButton && a.fieldType !== "Sig");
     this.widgets = widgets;
-    this.toolbar.querySelector('[data-tool="form"]').hidden = !widgets.length;
-    this.refresh();
+    const fill = this.toolbar.querySelector('[data-tool="form"]');
+    fill.hidden = !widgets.length;
+    fill.style.order = -1; // when a page has fields, filling them comes first
+    // No emitDraft here: showing a page must not erase a draft about to be restored.
+    this.refresh(false);
   }
 
   fit(rerender = true) {
     const { clientWidth, clientHeight } = this.stage;
+    this.stageWidth = clientWidth;
     const pad = clientWidth < 600 ? 16 : 56;
     this.fitZoom = Math.max(0.1, Math.min((clientWidth - pad) / this.space.width, (clientHeight - pad) / this.space.height, 2));
     this.setZoom(this.fitZoom, null, rerender);
@@ -169,34 +198,43 @@ export class Viewer {
       await task.promise;
       if (uid === this.uid && !abort.signal.aborted) this.canvasHolder.replaceChildren(canvas);
     } catch (e) {
-      if (e?.name !== "RenderingCancelledException") console.error(e);
+      if (e?.name === "RenderingCancelledException") return;
+      console.error(e);
+      toast("This page can't be shown on this device.", { type: "error" });
     }
   }
 
+  /** No drawing or typing tool is active, so taps and swipes move around. */
+  get idle() { return this.tool === "select" || this.tool === "form"; }
+
   get dirty() { return this.objects.length > 0 || this.form.size > 0; }
 
-  /** Writes pending objects into the document. */
-  async commit() {
+  /** Writes pending objects into the document. Resolves false if it couldn't; they're then kept. */
+  commit() {
     this.editing?.blur();
-    if (!this.dirty) return;
+    if (this.committing) return this.committing;
+    if (!this.dirty) return Promise.resolve(true);
     const { uid } = this;
     const objects = this.objects.filter((o) => o.type !== "text" || o.text.trim());
     const values = [...this.form.values()];
-    this.objects = [];
-    this.form = new Map();
     this.selected = null;
     const redacted = objects.some((o) => o.type === "redact");
     let saved = false;
-    await withOverlay(redacted ? "Removing what you blacked out…" : "Saving your changes…", async () => {
-      await bake(this.model, uid, objects, values);
+    this.committing = withOverlay(redacted ? "Removing what you blacked out…" : "Saving your changes…", async () => {
+      const problems = await bake(this.model, uid, objects, values);
       saved = true;
-      if (redacted) toast("Redacted. This page is now a picture, so the hidden content is gone for good.", { type: "success", duration: 6000 });
-    }, "Couldn't save the changes");
-    if (!saved && this.isOpen && this.uid === uid) {
-      this.objects = objects;
-      this.form = new Map(values.map((v) => [v.name, v]));
-      this.refresh();
-    }
+      if (problems.length) toast(`Couldn't fill: ${problems.join(", ")}. Everything else was saved.`, { type: "error", duration: 8000 });
+      else if (redacted) toast("Redacted. This page is now a picture, so the hidden content is gone for good.", { type: "success", duration: 6000 });
+    }, "Couldn't save the changes").then(() => {
+      this.committing = null;
+      if (saved) {
+        this.objects = [];
+        this.form = new Map();
+        this.emitDraft();
+      }
+      return saved;
+    });
+    return this.committing;
   }
 
   async step(direction) {
@@ -206,22 +244,36 @@ export class Viewer {
     this.stepping = true;
     const tool = this.tool;
     try {
-      await this.commit();
+      if (!(await this.commit())) return;
       this.tool = "select";
       await this.show(next);
       if (!reducedMotion()) this.paper.animate([{ opacity: 0, transform: `translateX(${direction * 40}px)` }, { opacity: 1, transform: "none" }], { duration: 220, easing: "ease-out" });
       if (tool !== "select" && tool !== "form") this.pickTool(tool);
+      else this.setTool("select");
     } finally {
       this.stepping = false;
     }
   }
 
-  close() { this.closeLayer?.(); }
+  /** Saves what's pending, then closes. Resolves false, and stays open, if saving failed. */
+  async close() {
+    if (!(await this.commit())) return false;
+    this.closeLayer?.();
+    return true;
+  }
 
-  /** Runs when the layer is dismissed (Done, close, or the Back button). */
+  /** Runs when the layer is dismissed (by close, or the phone's Back button). */
   leave() {
     if (!this.isOpen) return;
-    this.commit();
+    this.editing?.blur();
+    if (this.dirty) {
+      // Back was pressed with unsaved work: stay until it has been written.
+      queueMicrotask(() => {
+        this.closeLayer = pushLayer(() => this.leave());
+        this.close();
+      });
+      return;
+    }
     this.isOpen = false;
     this.renderAbort?.abort();
     this.root.classList.remove("visible");
@@ -284,6 +336,8 @@ export class Viewer {
   setTool(key) {
     this.editing?.blur();
     const wasForm = this.tool === "form";
+    // On a page with fields, "nothing selected" means ready to fill them in.
+    if (key === "select" && this.widgets?.length) key = "form";
     this.tool = key;
     this.selected = null;
     if (wasForm !== (key === "form")) this.render();
@@ -291,9 +345,7 @@ export class Viewer {
   }
 
   async startTextEdit() {
-    this.editing?.blur();
-    await this.commit();
-    if (!this.isOpen) return;
+    if (!(await this.commit()) || !this.isOpen) return;
     const uid = this.uid;
     await withOverlay("Reading the text…", async () => {
       await this.show(uid);
@@ -327,7 +379,7 @@ export class Viewer {
           await withOverlay("Rewriting…", async () => {
             const result = await rewriteLine(this.model, uid, content, line.index, value.replace(/\n/g, " "), background);
             if (result === "unchanged") return;
-            if (result === "scan") toast("This page is a scan, so the old words were painted over in the picture.", { duration: 6000 });
+            if (result === "scan") toast("This page is a scan, so the old words are covered, not erased. Use Redact to destroy them.", { duration: 8000 });
             if (result === "covered") toast("This text couldn't be removed from the file, so it was painted over instead. Use Redact if it's sensitive.", { duration: 7000 });
             if (this.uid !== uid) return;
             await this.show(uid);
@@ -387,20 +439,22 @@ export class Viewer {
 
   elementOf(o) { return this.layer.querySelector(`.obj[data-id="${o.id}"]`); }
 
-  refresh() {
+  refresh(changed = true) {
+    if (changed && !this.committing) this.emitDraft();
     this.root.dataset.tool = this.tool;
     this.toolbar.querySelectorAll(".tool").forEach((b) => b.classList.toggle("on", b.dataset.tool === this.tool));
     this.hint.textContent = HINTS[this.tool] || "";
     this.hint.classList.toggle("show", !!HINTS[this.tool]);
     this.undoButton.disabled = !this.objects.length && !this.model.canUndo;
-    const nodes = this.objects.map((o) => this.objectNode(o));
+    // Fields go underneath, so a signature placed over one can still be moved.
+    const nodes = this.tool === "form" ? this.widgets.map((w) => this.fieldNode(w)) : [];
+    nodes.push(...this.objects.map((o) => this.objectNode(o)));
     if (this.tool === "edittext" && this.lines) {
       for (const line of this.lines.lines) {
         const [x, y, w, ht] = line.box;
         nodes.push(h("button.line-box", { "aria-label": `Edit: ${line.text}`, style: `left:${x}px;top:${y}px;width:${w}px;height:${ht}px`, onclick: () => this.editLine(line) }));
       }
     }
-    if (this.tool === "form") nodes.push(...this.widgets.map((w) => this.fieldNode(w)));
     this.layer.replaceChildren(...nodes);
     this.renderOptions();
   }
@@ -411,7 +465,10 @@ export class Viewer {
     const left = Math.min(x1, x2), top = Math.min(y1, y2), width = Math.abs(x2 - x1), height = Math.abs(y2 - y1);
     const style = `left:${left}px;top:${top}px;width:${width}px;height:${height}px`;
     const stored = this.form.get(a.fieldName);
-    const set = (value) => this.form.set(a.fieldName, { name: a.fieldName, value, rect: a.rect });
+    const set = (value, label) => {
+      this.form.set(a.fieldName, { name: a.fieldName, value, label, rect: a.rect });
+      this.emitDraft();
+    };
     const fontSize = Math.max(6, Math.min(14, a.multiLine ? 11 : height * 0.6));
     let el;
     if (a.checkBox) {
@@ -420,7 +477,7 @@ export class Viewer {
       el = h("input.field-box", { type: "radio", name: `radio-${a.fieldName}`, checked: stored ? stored.rect === a.rect : a.fieldValue === a.buttonValue, onchange: () => set(a.buttonValue) });
     } else if (a.fieldType === "Ch") {
       const current = stored ? stored.value : [a.fieldValue].flat()[0];
-      el = h("select.field-box", { onchange: (e) => set(e.target.value) }, h("option", { value: "" }, ""), (a.options || []).map((o) => h("option", { value: o.exportValue, selected: o.exportValue === current }, o.displayValue)));
+      el = h("select.field-box", { onchange: (e) => set(e.target.value, e.target.selectedOptions[0].textContent) }, h("option", { value: "" }, ""), (a.options || []).map((o) => h("option", { value: o.exportValue, selected: o.exportValue === current }, o.displayValue)));
     } else {
       const value = stored ? stored.value : [a.fieldValue].flat()[0] || "";
       el = h(a.multiLine ? "textarea.field-box" : "input.field-box", { value, maxLength: a.maxLen || 524288, oninput: (e) => set(e.target.value) });
@@ -439,7 +496,10 @@ export class Viewer {
       content.style.font = cssFont(o);
       content.style.lineHeight = "1.2";
       content.style.color = o.color;
-      content.addEventListener("input", () => { o.text = content.innerText.replace(/\n$/, ""); });
+      content.addEventListener("input", () => {
+        o.text = content.innerText.replace(/\n$/, "");
+        this.emitDraft();
+      });
       content.addEventListener("blur", () => {
         content.contentEditable = "false";
         el.classList.remove("editing");
@@ -516,6 +576,7 @@ export class Viewer {
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
       el.removeEventListener("pointercancel", up);
+      if (moved) this.emitDraft();
       // A tap on text that is already selected edits it (the click handler has the user gesture).
       if (!moved && !resizing && wasSelected && o.type === "text") el.addEventListener("click", () => this.editTextObject(el), { once: true });
     };
@@ -581,7 +642,7 @@ export class Viewer {
         const [a, b] = e.touches;
         pinch = { distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), zoom: this.zoom, x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
         e.preventDefault();
-      } else if (e.touches.length === 1 && this.tool === "select" && !e.target.closest(".obj") && stage.scrollWidth <= stage.clientWidth + 2) {
+      } else if (e.touches.length === 1 && this.idle && !e.target.closest(".obj, .field-box") && stage.scrollWidth <= stage.clientWidth + 2) {
         swipe = { x: e.touches[0].clientX, y: e.touches[0].clientY };
       }
     }, { passive: false });
@@ -662,7 +723,7 @@ export class Viewer {
         this.editTextObject(this.elementOf(o));
         return;
       }
-      if (this.tool !== "select") return;
+      if (!this.idle) return;
       this.editing?.blur();
       this.select(null);
       const now = e.timeStamp;

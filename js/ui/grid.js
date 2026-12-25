@@ -182,6 +182,11 @@ export class PageGrid {
       paper.classList.remove("loading");
     } catch (e) {
       console.warn("Thumbnail failed:", e);
+      if (card.dataset.key !== key) return;
+      const paper = card.querySelector(".paper");
+      paper.classList.remove("loading");
+      paper.replaceChildren(h("span.broken", {}, "Can't show this page"));
+      this.hooks.failed?.(e);
     }
   }
 

@@ -7,8 +7,13 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_DIR + "pdf.worker.min.mjs";
 export { pdfjsLib };
 export const PDFLib = await import("../../vendor/pdf-lib/pdf-lib.esm.min.js");
 
+// One background worker for everything: each extra one costs a phone real memory.
+let worker = null;
+
 export function openPdfJs(bytes, password) {
+  if (!worker || worker.destroyed) worker = new pdfjsLib.PDFWorker();
   return pdfjsLib.getDocument({
+    worker,
     data: bytes.slice(), // pdf.js transfers the buffer to its worker
     password,
     cMapUrl: PDFJS_DIR + "cmaps/",

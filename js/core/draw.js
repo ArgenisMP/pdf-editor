@@ -30,12 +30,48 @@ const FAMILY = {
   mono: ["Courier", "CourierBold", "CourierOblique", "CourierBoldOblique"],
 };
 
+// The built-in PDF fonts stop at Western European letters. For anything else
+// (Łukasz, Dvořák, Greek, Cyrillic) a real font is embedded in the file.
+const UNICODE_DIR = new URL("../../vendor/pdfjs/standard_fonts/", import.meta.url).href;
+const UNICODE = ["Regular", "Bold", "Italic", "BoldItalic"];
+let fontkitReady = null;
+const unicodeFiles = new Map();
+
+function unicodeFile(variant) {
+  if (!unicodeFiles.has(variant)) {
+    unicodeFiles.set(variant, (async () => {
+      fontkitReady ||= import("../../vendor/fontkit/fontkit.umd.min.js").then(() => globalThis.fontkit);
+      const fontkit = await fontkitReady;
+      const response = await fetch(`${UNICODE_DIR}LiberationSans-${variant}.ttf`);
+      if (!response.ok) throw new Error("A font couldn't be loaded. Connect to the internet once and try again.");
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return { fontkit, bytes, face: fontkit.create(bytes) };
+    })().catch((e) => { unicodeFiles.delete(variant); throw e; }));
+  }
+  return unicodeFiles.get(variant);
+}
+
+/**
+ * fonts(style) gives the built-in font for a style. fonts(style, text) gives a
+ * font that has every character of `text`, or null if none does.
+ */
 export function fontCache(doc) {
   const cache = new Map();
-  return async ({ serif, mono, bold, italic } = {}) => {
-    const name = FAMILY[mono ? "mono" : serif ? "serif" : "sans"][(bold ? 1 : 0) + (italic ? 2 : 0)];
-    if (!cache.has(name)) cache.set(name, await doc.embedFont(StandardFonts[name]));
-    return cache.get(name);
+  const once = (key, make) => {
+    if (!cache.has(key)) cache.set(key, make());
+    return cache.get(key);
+  };
+  return async ({ serif, mono, bold, italic } = {}, text) => {
+    const variant = (bold ? 1 : 0) + (italic ? 2 : 0);
+    const name = FAMILY[mono ? "mono" : serif ? "serif" : "sans"][variant];
+    const standard = await once(name, () => doc.embedFont(StandardFonts[name]));
+    if (text === undefined || canEncode(standard, text)) return standard;
+    const { fontkit, bytes, face } = await unicodeFile(UNICODE[variant]);
+    if (![...text].every((c) => c === "\n" || face.hasGlyphForCodePoint(c.codePointAt(0)))) return null;
+    return once(`unicode-${variant}`, () => {
+      doc.registerFontkit(fontkit);
+      return doc.embedFont(bytes, { subset: true });
+    });
   };
 }
 
@@ -76,22 +112,29 @@ export function textImage(text, style) {
 
 /** Draws replacement text where removed glyphs used to be (PDF user space). */
 export async function drawReplacement(doc, page, fonts, info, text) {
-  const font = await fonts(info.font);
   if (!text) return;
-  let drawable = text;
-  if (!canEncode(font, drawable)) drawable = [...drawable].map((c) => (canEncode(font, c) ? c : "?")).join("");
+  const plain = await fonts(info.font);
+  const font = canEncode(plain, text) ? plain : await fonts(info.font, text);
   // The stand-in font is rarely as wide as the original. Make up most of the difference
   // by resizing (so letter heights match too) and the rest by stretching.
-  const natural = canEncode(font, info.text) ? font.widthOfTextAtSize(info.text, info.size) : 0;
+  const measure = canEncode(plain, info.text) ? plain : await fonts(info.font, info.text);
+  const natural = measure ? measure.widthOfTextAtSize(info.text, info.size) : 0;
   const ratio = natural > 0 && info.width > 0 && info.text.length >= 4 ? info.width / natural : 1;
   const size = info.size * clamp(1 + (ratio - 1) * 0.75, 0.9, 1.15);
   let stretch = clamp((ratio * info.size) / size, 0.9, 1.1);
   // Squeeze (never below 70%) if the new text would run into what follows.
-  const width = font.widthOfTextAtSize(drawable, size) * stretch;
+  const picture = font ? null : textImage(text, { ...info.font, size, color: info.color });
+  const width = (font ? font.widthOfTextAtSize(text, size) : picture.width) * stretch;
   const available = Math.max(info.width, info.room - size * 0.2);
   if (width > available) stretch *= Math.max(0.7, available / width);
   const [dx, dy] = info.dir, [ux, uy] = info.up;
+  const opacity = info.invisible ? 0 : 1;
   page.pushOperators(pushGraphicsState(), concatTransformationMatrix(dx * stretch, dy * stretch, ux, uy, info.start[0], info.start[1]));
-  page.drawText(drawable, { x: 0, y: 0, size, font, color: hexColor(info.color), opacity: info.invisible ? 0 : 1 });
+  if (font) page.drawText(text, { x: 0, y: 0, size, font, color: hexColor(info.color), opacity });
+  else {
+    // A script no bundled font covers: keep the letters right, as a picture.
+    const image = await doc.embedPng(picture.dataUrl);
+    page.drawImage(image, { x: 0, y: size * 0.946 - picture.height, width: picture.width, height: picture.height, opacity });
+  }
   page.pushOperators(popGraphicsState());
 }

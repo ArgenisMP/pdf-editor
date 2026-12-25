@@ -1,6 +1,6 @@
 // Page numbers and watermarks, positioned as the reader sees the page.
 import { PDFLib } from "./pdf.js";
-import { viewSpace, beginView, endView, fontCache, canEncode, hexColor } from "./draw.js";
+import { viewSpace, beginView, endView, fontCache, hexColor, textImage } from "./draw.js";
 
 const { degrees } = PDFLib;
 
@@ -18,22 +18,24 @@ async function eachPage(model, uids, draw) {
   await model.replacePages(entries.map((e) => e.uid), doc);
 }
 
-const printable = (font, text) => [...text].map((c) => (canEncode(font, c) ? c : "?")).join("");
-
 export function addWatermark(model, uids, { text, opacity, color, diagonal }) {
   return eachPage(model, uids, async (page, { width, height }, fonts) => {
-    const font = await fonts({ bold: true });
-    const label = printable(font, text);
+    const font = await fonts({ bold: true }, text);
+    // Letters no bundled font has are stamped as a picture of the text.
+    const picture = font ? null : textImage(text, { size: 100, color, bold: true });
+    const widthAt = (size) => (font ? font.widthOfTextAtSize(text, size) : (picture.width * size) / 100);
     const angle = diagonal ? Math.atan2(height, width) : 0;
     const room = diagonal ? Math.hypot(width, height) * 0.72 : width * 0.82;
-    const size = Math.min(160, room / font.widthOfTextAtSize(label, 1));
-    const w = font.widthOfTextAtSize(label, size);
+    const size = Math.min(160, room / widthAt(1));
+    const w = widthAt(size);
     const cos = Math.cos(angle), sin = Math.sin(angle);
-    page.drawText(label, {
+    const place = {
       x: width / 2 - (w / 2) * cos + size * 0.35 * sin,
       y: height / 2 - (w / 2) * sin - size * 0.35 * cos,
-      size, font, color: hexColor(color), opacity, rotate: degrees((angle * 180) / Math.PI),
-    });
+      opacity, rotate: degrees((angle * 180) / Math.PI),
+    };
+    if (font) page.drawText(text, { ...place, size, font, color: hexColor(color) });
+    else page.drawImage(await page.doc.embedPng(picture.dataUrl), { ...place, width: w, height: (picture.height * size) / 100 });
   });
 }
 

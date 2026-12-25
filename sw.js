@@ -1,7 +1,7 @@
 // Offline support. The app shell is cached on install; the large extras (OCR,
 // Word export, fonts) are cached the first time they're used.
 // Bump CACHE_NAME whenever any cached file changes.
-const CACHE_NAME = "folio-v4";
+const CACHE_NAME = "folio-v5";
 const SHARE_CACHE = "folio-shared";
 
 const PRECACHE = [
@@ -18,6 +18,7 @@ const PRECACHE = [
   "vendor/pdfjs/pdf.min.mjs", "vendor/pdfjs/pdf.worker.min.mjs",
   "vendor/pdf-lib/pdf-lib.esm.min.js",
   "vendor/docx/index.mjs",
+  "vendor/fontkit/fontkit.umd.min.js",
   // Fonts and image decoders that ordinary PDFs rely on, so they open offline too.
   "vendor/pdfjs/standard_fonts/FoxitDingbats.pfb",
   "vendor/pdfjs/standard_fonts/FoxitFixed.pfb",

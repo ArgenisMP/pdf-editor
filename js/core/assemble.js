@@ -75,7 +75,7 @@ function drawnNames(doc, resources, streams, names, depth = 0) {
  * Pages often share one list of images. After pages are deleted, drop entries
  * the remaining ones never draw, so a deleted page's pictures don't ride along.
  */
-function trimResources(doc, page) {
+export function trimResources(doc, page) {
   try {
     const resources = page.node.Resources();
     const xobjects = resources?.lookupMaybe(N("XObject"), PDFDict);

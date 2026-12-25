@@ -1,7 +1,7 @@
 // OCR with Tesseract (WebAssembly), entirely on the device. The engine and
 // language data are only downloaded the first time they're used.
 import { PDFLib, renderPage } from "./pdf.js";
-import { viewSpace, beginView, endView, fontCache, canEncode } from "./draw.js";
+import { viewSpace, beginView, endView, fontCache } from "./draw.js";
 
 const { pushGraphicsState, popGraphicsState, concatTransformationMatrix, setTextRenderingMode, TextRenderingMode } = PDFLib;
 
@@ -66,7 +66,7 @@ export async function makeSearchable(model, uids, lang, progress) {
   if (!scans.length) return 0;
   const ids = scans.map((e) => e.uid);
   const doc = await model.materialize(ids);
-  const font = await fontCache(doc)({});
+  const fonts = fontCache(doc);
   for (let i = 0; i < scans.length; i++) {
     const { data, canvas, rotation } = await recognize(model, scans[i], lang, (p) => progress?.((i + (p || 0)) / scans.length, `Reading page ${i + 1} of ${scans.length}…`), true);
     const space = viewSpace(await model.pdfPage(scans[i]), rotation);
@@ -76,8 +76,9 @@ export async function makeSearchable(model, uids, lang, progress) {
     page.pushOperators(setTextRenderingMode(TextRenderingMode.Invisible));
     const words = (data.blocks || []).flatMap((b) => b.paragraphs).flatMap((p) => p.lines).flatMap((l) => l.words.map((w) => ({ ...w, line: l })));
     for (const word of words) {
-      const text = [...word.text.trim()].map((c) => (canEncode(font, c) ? c : "?")).join("");
-      if (!text) continue;
+      const text = word.text.trim();
+      const font = text && (await fonts({}, text));
+      if (!font) continue;
       // The engine measures the line's type size and baseline; the outline of one word can't tell them.
       const { bbox, baseline: base, rowAttributes } = word.line;
       const size = Math.max(2, (rowAttributes?.rowHeight || (bbox.y1 - bbox.y0) * 1.15) * k);

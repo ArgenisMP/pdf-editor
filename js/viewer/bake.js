@@ -1,9 +1,9 @@
 // Writes what was placed in the page editor into the PDF.
 import { PDFLib, openPdfJs, renderPage, canvasToBytes } from "../core/pdf.js";
-import { viewSpace, beginView, endView, fontCache, canEncode, hexColor, textImage } from "../core/draw.js";
+import { viewSpace, beginView, endView, fontCache, hexColor, textImage } from "../core/draw.js";
 import { dataUrlBytes } from "../ui/files.js";
 
-const { PDFDocument, rgb, BlendMode, LineCapStyle, PDFTextField, PDFCheckBox, PDFRadioGroup, PDFDropdown, PDFOptionList } = PDFLib;
+const { PDFDocument, PDFName, PDFHexString, rgb, BlendMode, LineCapStyle, PDFTextField, PDFCheckBox, PDFRadioGroup, PDFDropdown, PDFOptionList } = PDFLib;
 
 export const inkPath = (points) => {
   if (points.length < 3) return `M ${points[0]} L ${points[points.length - 1]}`;
@@ -22,8 +22,8 @@ async function drawObject(doc, page, fonts, images, H, o) {
     }
     page.drawImage(images.get(o.src), { x: o.x, y: H - o.y - o.h, width: o.w, height: o.h });
   } else if (o.type === "text") {
-    const font = await fonts(o);
-    if (!canEncode(font, o.text)) {
+    const font = await fonts(o, o.text);
+    if (!font) {
       const picture = textImage(o.text, o);
       return drawObject(doc, page, fonts, images, H, { type: "image", src: picture.dataUrl, x: o.x, y: o.y, w: picture.width, h: picture.height });
     }
@@ -54,26 +54,63 @@ async function drawOnPage(doc, pageNumber, space, fonts, images, objects) {
   endView(page);
 }
 
-function fillForm(doc, values, fonts) {
+/** @returns names of the fields that couldn't be filled (the rest are filled regardless) */
+async function fillForm(doc, values, fonts) {
   const form = doc.getForm();
   const fields = form.getFields();
+  const problems = [];
   for (const v of values) {
     const field = fields.find((f) => f.getName() === v.name);
     if (!field) continue;
-    if (field instanceof PDFTextField) {
-      const safe = [...v.value].map((c) => (c === "\n" || canEncode(fonts, c) ? c : "?")).join("");
-      const max = field.getMaxLength();
-      field.setText(max ? safe.slice(0, max) : safe);
-    } else if (field instanceof PDFCheckBox) {
-      if (v.value) field.check(); else field.uncheck();
-    } else if (field instanceof PDFRadioGroup) {
-      const widgets = field.acroField.getWidgets();
-      const i = widgets.findIndex((w) => { const r = w.getRectangle(); return Math.abs(r.x - v.rect[0]) < 1.5 && Math.abs(r.y - v.rect[1]) < 1.5; });
-      const options = field.getOptions();
-      if (i !== -1 && options[i] !== undefined) field.select(options[i]);
-    } else if (field instanceof PDFDropdown || field instanceof PDFOptionList) {
-      if (v.value) field.select(v.value); else field.clear();
+    try {
+      await fillField(form, field, v, fonts);
+    } catch (e) {
+      console.warn(`Couldn't fill ${v.name}:`, e);
+      problems.push(v.name);
     }
+  }
+  return problems;
+}
+
+/**
+ * "Automatic" type size means "as big as fits" to the PDF library, which fills a
+ * tall box with giant letters. Readers use an ordinary size there, so do we.
+ */
+function sensibleSize(field) {
+  const set = field.acroField.getDefaultAppearance()?.match(/([\d.]+)\s+Tf/);
+  if (set && +set[1] > 0) return;
+  try { field.setFontSize(11); } catch { /* no appearance string to adjust */ }
+}
+
+async function fillField(form, field, v, fonts) {
+  if (field instanceof PDFTextField) {
+    const max = field.getMaxLength();
+    const text = max ? v.value.slice(0, max) : v.value;
+    const font = await fonts({}, text);
+    if (!font) throw new Error("No font has these characters");
+    field.setText(text);
+    if (field.isMultiline()) sensibleSize(field);
+    // Draw it now with a font that has every character, and keep that drawing.
+    field.updateAppearances(font);
+    form.markFieldAsClean(field.ref);
+  } else if (field instanceof PDFCheckBox) {
+    if (v.value) field.check(); else field.uncheck();
+  } else if (field instanceof PDFRadioGroup) {
+    const widgets = field.acroField.getWidgets();
+    const i = widgets.findIndex((w) => { const r = w.getRectangle(); return Math.abs(r.x - v.rect[0]) < 1.5 && Math.abs(r.y - v.rect[1]) < 1.5; });
+    const options = field.getOptions();
+    if (i !== -1 && options[i] !== undefined) field.select(options[i]);
+  } else if (field instanceof PDFDropdown || field instanceof PDFOptionList) {
+    if (!v.value) return field.clear();
+    // Choices can have a shown name ("Germany") and a stored code ("DE").
+    const label = v.label || v.value;
+    field.select(label);
+    if (field instanceof PDFOptionList) sensibleSize(field);
+    const font = await fonts({}, label);
+    if (!font) throw new Error("No font has these characters");
+    field.updateAppearances(font);
+    if (label !== v.value) field.acroField.dict.set(PDFName.of("V"), PDFHexString.fromText(v.value));
+    form.markFieldAsClean(field.ref);
   }
 }
 
@@ -96,7 +133,10 @@ async function flattenRedacted(doc, boxes) {
 
 const spaceOf = async (model, entry) => viewSpace(await model.pdfPage(entry), await model.rotationOf(entry));
 
-/** Applies the editor's pending objects and form values for page `uid`. */
+/**
+ * Applies the editor's pending objects and form values for page `uid`.
+ * @returns names of any form fields that couldn't be filled
+ */
 export async function bake(model, uid, objects, formValues) {
   const everywhere = objects.filter((o) => o.allPages);
   if (everywhere.length) {
@@ -113,13 +153,14 @@ export async function bake(model, uid, objects, formValues) {
   }
 
   const here = objects.filter((o) => !o.allPages);
-  if (!here.length && !formValues.length) return;
+  if (!here.length && !formValues.length) return [];
   const space = await spaceOf(model, model.page(uid));
   let doc = await model.materialize([uid]);
   const fonts = fontCache(doc);
-  if (formValues.length) fillForm(doc, formValues, await fonts({}));
+  const problems = formValues.length ? await fillForm(doc, formValues, fonts) : [];
   await drawOnPage(doc, 0, space, fonts, new Map(), here.filter((o) => o.type !== "redact"));
   const boxes = here.filter((o) => o.type === "redact");
   if (boxes.length) doc = await flattenRedacted(doc, boxes);
   await model.replacePages([uid], doc);
+  return problems;
 }

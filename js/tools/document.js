@@ -4,7 +4,7 @@ import { openSheet } from "../ui/sheet.js";
 import { toast } from "../ui/toast.js";
 import { withButton, withOverlay } from "../ui/busy.js";
 import { formatSize } from "../ui/files.js";
-import { findAndReplace } from "../core/replace.js";
+import { findAndReplace, suggestWatermarks, surveyText } from "../core/replace.js";
 import { findRepeated, stripXObject, stripWatermarkAnnotations } from "../core/watermark.js";
 import { addWatermark, addPageNumbers } from "../core/stamp.js";
 import { compress, LEVELS } from "../core/compress.js";
@@ -24,17 +24,22 @@ export function findSheet(model, uids) {
       const find = textInput({ placeholder: "Text to find" });
       const replace = textInput({ placeholder: "Leave empty to delete it" });
       const matchCase = h("input", { type: "checkbox" });
+      const wholeWord = h("input", { type: "checkbox" });
       const submit = (button) => withButton(button, async (progress) => {
         if (!find.value.trim()) return toast("Type something to find.", { type: "error" });
-        const { replaced, covered } = await findAndReplace(model, allOr(model, uids), find.value, replace.value, { caseSensitive: matchCase.checked, progress });
+        const { replaced, covered } = await findAndReplace(model, allOr(model, uids), find.value, replace.value, { caseSensitive: matchCase.checked, wholeWord: wholeWord.checked, progress });
         if (!replaced) return toast(`“${find.value}” wasn't found.`, { type: "error" });
         sheet.close();
-        undoable(model, `Replaced ${plural(replaced, "match")}${covered ? ` (${covered} painted over, not removed)` : ""}.`.replace("matchs", "matches"));
+        undoable(model, `Replaced ${replaced} match${replaced > 1 ? "es" : ""}.`);
+        if (covered) toast(covered === replaced
+          ? "Those words are part of a picture or an unusual page, so they're covered, not erased. Use Redact to destroy them."
+          : `${covered} of them are only covered, not erased. Use Redact to destroy them.`, { duration: 9000 });
       }, "Couldn't replace");
       body.append(scopeNote(uids), field("Find", find), field("Replace with", replace),
         h("label.check", {}, matchCase, "Match capital letters"),
+        h("label.check", {}, wholeWord, "Whole words only"),
         h("button.btn.accent.block", { onclick: (e) => submit(e.currentTarget) }, "Replace all"),
-        h("p.hint", {}, "The old words are deleted from the file, not just hidden."));
+        h("p.hint", {}, "Typed text is deleted from the file. Words inside a scan can only be covered."));
     },
   });
 }
@@ -43,18 +48,50 @@ export function removeWatermarkSheet(model) {
   openSheet({
     title: "Remove watermark",
     async build(body, sheet) {
-      const text = textInput({ placeholder: "e.g. CONFIDENTIAL" });
-      const byText = (button) => withButton(button, async (progress) => {
-        if (!text.value.trim()) return toast("Type the watermark's words.", { type: "error" });
-        const { replaced, covered } = await findAndReplace(model, allOr(model), text.value, "", { progress });
-        if (!replaced) return toast("That text wasn't found. If the watermark is a picture, pick it below.", { type: "error" });
+      const text = textInput({ placeholder: "e.g. CONFIDENTIAL", enterKeyHint: "search" });
+      const answer = h("div");
+      const suggestions = h("div", {}, h("p.hint", {}, "Looking for stamped words…"));
+
+      const remove = (button, words, only) => withButton(button, async (progress) => {
+        const { replaced, covered } = await findAndReplace(model, allOr(model), words, "", { wholeWord: true, only, progress });
+        if (!replaced) return toast("That text wasn't found.", { type: "error" });
         sheet.close();
-        undoable(model, covered ? `Painted over ${covered} of ${replaced} watermarks.` : `Removed ${plural(replaced, "watermark")}.`);
+        undoable(model, covered ? `Covered ${plural(covered, "watermark")} that couldn't be erased.` : `Removed ${plural(replaced, "watermark")}.`);
       }, "Couldn't remove it");
+
+      const look = (button) => withButton(button, async () => {
+        const words = text.value.trim();
+        if (!words) return toast("Type the watermark's words.", { type: "error" });
+        const { stamped, ordinary } = await surveyText(model, words);
+        if (!stamped && !ordinary.length) {
+          return answer.replaceChildren(h("p.hint", {}, "Those words aren't in the text. If the watermark is a picture, pick it below."));
+        }
+        const parts = [];
+        if (stamped) parts.push(h("button.btn.accent.block", { onclick: (e) => remove(e.currentTarget, words, "stamped") }, `Remove ${plural(stamped, "watermark")}`));
+        if (ordinary.length) {
+          parts.push(
+            h("p.hint.spaced", {}, stamped
+              ? `“${words}” also appears ${ordinary.length === 1 ? "once" : `${ordinary.length} times`} in ordinary text, which will be left alone:`
+              : `“${words}” only appears in ordinary-looking text. Check before removing it:`),
+            h("ul.matches", {}, ordinary.slice(0, 4).map((m) => h("li", {}, `Page ${m.page}: ${m.line.slice(0, 80)}`))),
+            h("button.btn.block", { onclick: (e) => remove(e.currentTarget, words, "all") }, `Remove all ${stamped + ordinary.length}, including ordinary text`));
+        }
+        answer.replaceChildren(...parts);
+      }, "Couldn't search");
+
+      const findButton = h("button.btn.block", { onclick: (e) => look(e.currentTarget) }, "Find these words");
+      text.addEventListener("keydown", (e) => { if (e.key === "Enter") look(findButton); });
       const found = h("div.candidates", {}, h("p.hint", {}, "Looking for repeated stamps and logos…"));
-      body.append(field("Watermark text", text),
-        h("button.btn.accent.block", { onclick: (e) => byText(e.currentTarget) }, "Remove this text"),
-        h("h3", {}, "Repeated pictures and stamps"), found);
+      body.append(suggestions, field("Or type the watermark's words", text), findButton, answer,
+        h("h3", {}, "Repeated pictures"), found);
+      try {
+        const words = await suggestWatermarks(model);
+        suggestions.replaceChildren(...words.map(({ text: phrase, pages }) => h("button.option", { onclick: (e) => remove(e.currentTarget, phrase, "stamped") },
+          h("strong", {}, `Remove “${phrase.slice(0, 40)}”`), h("span", {}, `Stamped on ${plural(pages, "page")}`))));
+      } catch (e) {
+        console.warn("Couldn't look for stamped words:", e);
+        suggestions.replaceChildren();
+      }
       try {
         const annotationDoc = await model.materialize();
         const annotations = stripWatermarkAnnotations(annotationDoc);

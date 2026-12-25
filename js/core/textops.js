@@ -5,7 +5,7 @@
 import { PDFLib, pdfjsLib } from "./pdf.js";
 import { parseContent, spliceContent, hexOf } from "./content.js";
 
-const { PDFName, PDFDict, PDFArray, PDFRawStream, decodePDFRawStream } = PDFLib;
+const { PDFName, PDFDict, PDFArray, PDFHexString, PDFString, PDFRawStream, decodePDFRawStream } = PDFLib;
 const OPS = pdfjsLib.OPS;
 
 // Canvas-style affine composition: apply `b` first, then `a`.
@@ -33,7 +33,7 @@ function fontTraits(font) {
 /** Replays a page's drawing instructions and records where each glyph lands (PDF user space). */
 export async function analyzePage(page) {
   const list = await page.getOperatorList({ annotationMode: 0 });
-  let s = { ctm: IDENTITY, font: null, size: 0, direction: 1, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, fill: "#000000", mode: 0 };
+  let s = { ctm: IDENTITY, font: null, size: 0, direction: 1, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, fill: "#000000", alpha: 1, mode: 0 };
   const stack = [];
   let tm = IDENTITY, x = 0, y = 0, lineX = 0, lineY = 0;
   const shows = [];
@@ -81,7 +81,10 @@ export async function analyzePage(page) {
         break;
       case OPS.setFont: setFont(a[0], a[1]); break;
       case OPS.setGState:
-        for (const [key, val] of a[0]) if (key === "Font") setFont(val[0], val[1]);
+        for (const [key, val] of a[0]) {
+          if (key === "Font") setFont(val[0], val[1]);
+          else if (key === "ca") s.alpha = val;
+        }
         break;
       case OPS.showText: {
         const fm = s.font?.fontMatrix?.[0] ?? 0.001;
@@ -96,6 +99,7 @@ export async function analyzePage(page) {
           size: Math.hypot(full[2], full[3]) * s.size,
           dir: [dx, dy], up: [ux, uy],
           color: s.fill,
+          alpha: s.alpha,
           invisible: s.mode === 3,
           vertical: !!s.font?.vertical,
           font: fontTraits(s.font),
@@ -156,7 +160,7 @@ function buildSegments(shows) {
 }
 
 /** Finds `query` in the page, ignoring differences in spacing. Returns character ranges inside segments. */
-export function findText(analysis, query, caseSensitive = false) {
+export function findText(analysis, query, caseSensitive = false, wholeWord = false) {
   const chars = [];
   const at = [];
   analysis.segments.forEach((seg, s) => {
@@ -173,7 +177,11 @@ export function findText(analysis, query, caseSensitive = false) {
   const needle = fold(query.normalize("NFKC").replace(/\s+/g, " ").trim());
   const matches = [];
   if (!needle) return matches;
+  const letter = /[\p{L}\p{N}_]/u;
+  const whole = (from) => !(letter.test(needle[0]) && letter.test(hay[from - 1] || "")) &&
+    !(letter.test(needle[needle.length - 1]) && letter.test(hay[from + needle.length] || ""));
   for (let from = hay.indexOf(needle); from !== -1; from = hay.indexOf(needle, from + needle.length)) {
+    if (wholeWord && !whole(from)) continue;
     const parts = [];
     for (let k = from; k < from + needle.length; k++) {
       const [s, c] = at[k];
@@ -271,6 +279,7 @@ let formCounter = 0;
 function rewriteStream(doc, bytes, resources, job, depth) {
   const edits = [];
   const newXObjects = new Map();
+  const replaced = new Set();
   const marked = []; // open marked-content spans, which may carry a copy of the text in /ActualText
   for (const op of parseContent(bytes)) {
     if (op.op === "BDC" || op.op === "BMC") {
@@ -309,18 +318,38 @@ function rewriteStream(doc, bytes, resources, job, depth) {
       const copy = doc.context.register(doc.context.flateStream(result.bytes, dict));
       const name = `FolioForm${++formCounter}`;
       newXObjects.set(name, copy);
+      replaced.add(op.args[0].v);
       edits.push({ start: op.start, end: op.end, text: `/${name} Do` });
     }
   }
 
+  const next = spliceContent(bytes, edits);
   let nextResources = null;
   if (newXObjects.size) {
     nextResources = resources.clone(doc.context);
     const xobjects = resources.lookup(PDFName.of("XObject"), PDFDict).clone(doc.context);
     for (const [name, ref] of newXObjects) xobjects.set(PDFName.of(name), ref);
+    // Let go of the originals, or the "removed" words would still be in the file.
+    const drawn = new Set(parseContent(next).filter((op) => op.op === "Do").map((op) => op.args[0].v));
+    for (const name of replaced) if (!drawn.has(name)) xobjects.delete(PDFName.of(name));
     nextResources.set(PDFName.of("XObject"), xobjects);
   }
-  return { changed: edits.length > 0, bytes: spliceContent(bytes, edits), resources: nextResources };
+  return { changed: edits.length > 0, bytes: next, resources: nextResources };
+}
+
+const cleaned = new WeakSet();
+
+/** The accessibility tags can hold their own copy of the words. */
+function dropTextCopies(doc) {
+  if (cleaned.has(doc)) return;
+  cleaned.add(doc);
+  for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFDict) || !obj.get(PDFName.of("S"))) continue;
+    for (const key of ["ActualText", "E"]) {
+      const value = obj.get(PDFName.of(key));
+      if (value instanceof PDFString || value instanceof PDFHexString) obj.delete(PDFName.of(key));
+    }
+  }
 }
 
 /**
@@ -336,6 +365,7 @@ export function removeGlyphs(doc, pageIndex, analysis, removal) {
     if (job.count !== analysis.shows.length) throw new Error(`found ${job.count} text instructions, expected ${analysis.shows.length}`);
     page.node.set(PDFName.of("Contents"), doc.context.register(doc.context.flateStream(result.bytes)));
     if (result.resources) page.node.set(PDFName.of("Resources"), result.resources);
+    dropTextCopies(doc);
     return true;
   } catch (e) {
     console.warn("Couldn't remove text from this page:", e.message);

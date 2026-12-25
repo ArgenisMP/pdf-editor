@@ -18,8 +18,11 @@ other app. After the first visit it works without a connection.
 | **Convert** | Word, JPG/PNG, plain text, tables to Excel or CSV, extract pictures. |
 
 On a phone you can pinch to zoom a page, swipe between pages, and use the Back
-button to close whatever is open. Your work is kept on the device, so closing the
-app by accident doesn't lose it.
+button to close whatever is open.
+
+Documents are kept on the device under **Recent** (up to 8), so closing the app,
+or opening or sharing another file, doesn't lose or mix up your work. Delete them
+there, especially on a shared phone.
 
 ## Worth knowing
 
@@ -27,8 +30,13 @@ app by accident doesn't lose it.
   standard font sized to match, so the typeface can differ slightly. A few
   unusually built PDFs can only be painted over; the app says so when that
   happens.
-- **Text on scans** is part of a picture, so it can only be painted over. Run
-  *Make searchable* first. To destroy something sensitive, use **Redact**.
+- **Text on scans** is part of a picture, so it can only be covered, not erased.
+  Run *Make searchable* first. To destroy something sensitive, use **Redact**.
+- **Remove watermark** targets slanted, see-through or large pale text, and leaves
+  the same words in paragraphs alone unless you ask.
+- **Letters** beyond Western European (ł, ř, Greek, Cyrillic) are set in an
+  embedded font. Other scripts, such as Chinese or Arabic, are added as pictures.
+- **Very large files** (scans around 100 MB) may be more than a phone can hold.
 - **Redact → Black out** turns that page into a picture, so nothing hidden can
   be recovered from it. *White out* only covers.
 - **Sign** places a picture of your signature. It is not a certificate-based
@@ -53,7 +61,7 @@ js/ui/      page grid, sheets, toasts, icons
 js/viewer/  the full-screen page editor and signatures
 js/tools/   the tool panels
 js/app.js   wires it together
-vendor/     pdf.js, pdf-lib, Tesseract.js, docx (vendored, with their licences)
+vendor/     pdf.js (compatibility build), pdf-lib, fontkit, Tesseract.js, docx
 sw.js       offline support — bump CACHE_NAME when any cached file changes
 ```
 
