@@ -1,84 +1,45 @@
-/*
-  Design tokens. The palette is a warm, paper-and-ink "light table" feel —
-  deliberately not another indigo/purple SaaS gradient. One accent color,
-  used sparingly. System fonts only (no webfont fetch), styled with real
-  hierarchy instead of leaning on a downloaded typeface to do the work.
-*/
+/* A warm "light table": paper, ink, one burnt-amber accent. System fonts only. */
 :root {
-  /* ---- color: warm neutrals (paper) ---- */
-  --paper-0: #faf7f2;
-  --paper-50: #f3eee5;
-  --paper-100: #e9e2d4;
-  --paper-200: #dcd2bf;
-  --paper-300: #c7baa3;
+  --bg: #faf7f2;
+  --sunken: #eee8dc;
+  --surface: #ffffff;
+  --line: #e2dacb;
+  --line-strong: #cbc0ab;
+  --text: #211e18;
+  --muted: #6a6355;
+  --faint: #938b7b;
+  --ink: #211e18;
+  --on-ink: #faf7f2;
+  --accent: #b74d26;
+  --accent-press: #9a3e1e;
+  --accent-soft: #f8e3d3;
+  --accent-text: #9a3e1e;
+  --danger: #a93a2a;
+  --ok: #2f7a63;
+  --shadow-1: 0 1px 2px rgba(33, 30, 24, .10), 0 1px 4px rgba(33, 30, 24, .06);
+  --shadow-2: 0 6px 20px -6px rgba(33, 30, 24, .22), 0 2px 6px rgba(33, 30, 24, .08);
+  --shadow-3: 0 20px 48px -12px rgba(33, 30, 24, .34);
+  --ease-out: cubic-bezier(.2, .8, .15, 1);
+  --spring: cubic-bezier(.3, 1.25, .5, 1);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color-scheme: light;
+}
 
-  --ink-900: #211e18;
-  --ink-800: #35312a;
-  --ink-600: #5c564a;
-  --ink-400: #8a8273;
-  --ink-200: #b8b0a0;
-
-  /* ---- color: accent (burnt amber) ---- */
-  --accent-700: #9a3e1e;
-  --accent-600: #b74d26;
-  --accent-500: #cf5d31;
-  --accent-400: #e07c4f;
-  --accent-100: #f6ddc9;
-  --accent-50: #fbeee2;
-
-  /* ---- color: secondary (deep teal, used only for ok/done states) ---- */
-  --ok-600: #2f6b5e;
-  --ok-100: #dce9e4;
-
-  --danger-600: #a3402f;
-  --danger-100: #f3ded8;
-
-  --surface: var(--paper-0);
-  --surface-raised: #ffffff;
-  --surface-sunken: var(--paper-100);
-  --border: var(--paper-300);
-  --border-strong: var(--ink-200);
-  --text: var(--ink-900);
-  --text-muted: var(--ink-600);
-  --text-faint: var(--ink-400);
-
-  /* ---- type ---- */
-  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
-
-  --text-2xs: 0.6875rem;   /* 11 */
-  --text-xs: 0.75rem;      /* 12 */
-  --text-sm: 0.8125rem;    /* 13 */
-  --text-base: 0.9375rem;  /* 15 */
-  --text-md: 1.0625rem;    /* 17 */
-  --text-lg: 1.375rem;     /* 22 */
-  --text-xl: 1.875rem;     /* 30 */
-
-  /* ---- space (4px base) ---- */
-  --sp-1: 0.25rem;
-  --sp-2: 0.5rem;
-  --sp-3: 0.75rem;
-  --sp-4: 1rem;
-  --sp-5: 1.5rem;
-  --sp-6: 2rem;
-  --sp-8: 3rem;
-
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 16px;
-
-  --shadow-sm: 0 1px 2px rgba(33, 30, 24, 0.08);
-  --shadow-md: 0 4px 16px -4px rgba(33, 30, 24, 0.18), 0 1px 3px rgba(33, 30, 24, 0.1);
-  --shadow-lg: 0 16px 40px -12px rgba(33, 30, 24, 0.28);
-  --shadow-focus: 0 0 0 3px var(--accent-100);
-
-  /* ---- motion ---- */
-  --dur-instant: 90ms;
-  --dur-fast: 150ms;
-  --dur-base: 240ms;
-  --dur-slow: 400ms;
-
-  --ease-out: cubic-bezier(0.19, 1, 0.22, 1);
-  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #17150f; --sunken: #0f0e0a; --surface: #242119; --line: #343026; --line-strong: #4b4537;
+    --text: #f1ece1; --muted: #b5ad9c; --faint: #8a8272; --ink: #f1ece1; --on-ink: #17150f;
+    --accent: #d4673d; --accent-press: #e07c4f; --accent-soft: #3d261a; --accent-text: #f0a481;
+    --danger: #e0705c; --ok: #6cc2a6;
+    --shadow-1: 0 1px 3px rgba(0, 0, 0, .5); --shadow-2: 0 6px 20px -4px rgba(0, 0, 0, .6); --shadow-3: 0 20px 48px -8px rgba(0, 0, 0, .7);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #17150f; --sunken: #0f0e0a; --surface: #242119; --line: #343026; --line-strong: #4b4537;
+  --text: #f1ece1; --muted: #b5ad9c; --faint: #8a8272; --ink: #f1ece1; --on-ink: #17150f;
+  --accent: #d4673d; --accent-press: #e07c4f; --accent-soft: #3d261a; --accent-text: #f0a481;
+  --danger: #e0705c; --ok: #6cc2a6;
+  --shadow-1: 0 1px 3px rgba(0, 0, 0, .5); --shadow-2: 0 6px 20px -4px rgba(0, 0, 0, .6); --shadow-3: 0 20px 48px -8px rgba(0, 0, 0, .7);
+  color-scheme: dark;
 }

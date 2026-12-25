@@ -2,66 +2,61 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Folio — PDF editor</title>
+<meta name="description" content="Sign, edit, merge, split, scan, OCR and convert PDFs on your device. Nothing is uploaded.">
 <link rel="manifest" href="manifest.json">
-<meta name="theme-color" content="#211e18">
+<meta name="theme-color" content="#faf7f2">
 <link rel="icon" href="icons/favicon-32.png" sizes="32x32">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Folio">
+<script>
+  // Before first paint, so the chosen theme never flashes.
+  try {
+    const t = localStorage.getItem("folio.theme");
+    if (t) document.documentElement.dataset.theme = t;
+    if (t === "dark" || (!t && matchMedia("(prefers-color-scheme: dark)").matches)) document.querySelector('meta[name="theme-color"]').content = "#17150f";
+  } catch {}
+</script>
 <link rel="stylesheet" href="css/tokens.css">
 <link rel="stylesheet" href="css/app.css">
+<link rel="modulepreload" href="vendor/pdf-lib/pdf-lib.esm.min.js">
+<link rel="modulepreload" href="vendor/pdfjs/pdf.min.mjs">
 </head>
-<body>
-<div class="app" id="app">
-
-  <div class="brand"><div class="brand-mark">Fo</div></div>
-
-  <header class="topbar">
-    <button class="btn btn-ghost btn-icon" id="undoBtn" title="Undo (Ctrl+Z)" disabled></button>
-    <button class="btn btn-ghost btn-icon" id="redoBtn" title="Redo (Ctrl+Shift+Z)" disabled></button>
-    <span class="filename" id="filename"></span>
-    <div class="spacer"></div>
-    <button class="btn btn-ghost" id="installBtn" style="display:none"></button>
-    <button class="btn btn-primary" id="downloadBtn" style="display:none"></button>
+<body class="empty">
+<div class="app">
+  <header class="appbar">
+    <div class="brand-mark" aria-hidden="true">Fo</div>
+    <button class="doc-title" id="title"><strong>Folio</strong><small>PDF editor</small></button>
+    <button class="icon-btn" id="undo" aria-label="Undo" title="Undo (Ctrl+Z)" disabled></button>
+    <button class="icon-btn" id="redo" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled></button>
+    <button class="icon-btn" id="select" aria-label="Select pages" title="Select pages" hidden></button>
+    <button class="btn primary" id="save" hidden></button>
   </header>
 
-  <nav class="rail" id="rail">
-    <div class="rail-group">
-      <button class="rail-btn" id="openBtn" title="Open a PDF"></button>
-    </div>
-    <div class="rail-group" id="editTools">
-      <div class="rail-group-label">Edit</div>
-    </div>
-    <div class="rail-group" id="recognizeTools">
-      <div class="rail-group-label">Recognize</div>
-    </div>
-    <div class="rail-group" id="convertTools">
-      <div class="rail-group-label">Convert</div>
-    </div>
-  </nav>
+  <nav class="sidebar" id="sidebar" aria-label="Tools"></nav>
 
-  <main class="main" id="main">
-    <div class="grid-scroll" id="gridScroll">
-      <div class="dropzone" id="dropzone">
-        <h1>Open a PDF to start</h1>
-        <p>Drop a file here, or choose one from your device. Nothing leaves your browser.</p>
-        <button class="btn btn-accent" id="dropzoneOpenBtn">Choose a PDF</button>
-      </div>
-      <div class="page-grid" id="pageGrid" style="display:none"></div>
+  <main class="workspace">
+    <div class="scroller" id="scroller">
+      <section class="welcome" id="welcome">
+        <div class="welcome-art" aria-hidden="true"><i></i><i></i><i></i></div>
+        <h1>Your PDFs, on your phone.</h1>
+        <p>Sign, edit, scan, merge and convert. Nothing is ever uploaded.</p>
+        <button class="btn accent big" id="openBig">Open a PDF or picture</button>
+        <button class="btn big" id="scanBig">Scan with camera</button>
+        <button class="link" id="installBig" hidden>Install Folio as an app</button>
+      </section>
+      <div class="grid" id="grid"></div>
     </div>
-    <div class="editor-stage" id="editorStage" style="display:none"></div>
-    <div class="selection-bar" id="selectionBar"></div>
-    <aside class="drawer" id="drawer"></aside>
+    <div class="actionbar" id="actionbar" role="toolbar" aria-label="Selected pages"></div>
+    <div class="drop-hint" aria-hidden="true">Drop to add</div>
   </main>
 
-  <input type="file" id="fileInput" accept="application/pdf" hidden>
-  <input type="file" id="mergeInput" accept="application/pdf" multiple hidden>
-  <div class="toast-stack" id="toastStack"></div>
+  <nav class="tabbar" id="tabbar" aria-label="Tools"></nav>
 </div>
-
+<div class="toasts" id="toasts" aria-live="polite"></div>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>
