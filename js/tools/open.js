@@ -1,10 +1,12 @@
 // Bringing files in: PDFs (including locked or damaged ones) and pictures.
 import { PDFLib, openPdfJs, loadPdfLib, renderPage, canvasToBytes } from "../core/pdf.js";
 import { h } from "../ui/dom.js";
-import { openSheet, ask } from "../ui/sheet.js";
+import { ask } from "../ui/sheet.js";
 import { toast } from "../ui/toast.js";
 import { withOverlay } from "../ui/busy.js";
-import { pickFiles, imageToCanvas, isPdf, isImage, baseName } from "../ui/files.js";
+import { pickFiles, isPdf, isImage, baseName } from "../ui/files.js";
+import { openScanner } from "../scan/scanner.js";
+import { makeSearchable } from "../core/ocr.js";
 
 const { PDFDocument } = PDFLib;
 
@@ -51,63 +53,22 @@ async function readPdf(file, status) {
   }
 }
 
-/** Evens out shadows and whitens paper in a photographed document. */
-function enhance(canvas, gray) {
-  const { width, height } = canvas;
-  const small = h("canvas", { width: Math.max(1, width >> 5), height: Math.max(1, height >> 5) });
-  small.getContext("2d").drawImage(canvas, 0, 0, small.width, small.height);
-  const light = h("canvas", { width, height });
-  const lctx = light.getContext("2d");
-  lctx.imageSmoothingQuality = "high";
-  lctx.drawImage(small, 0, 0, width, height);
-  const paper = lctx.getImageData(0, 0, width, height).data;
-  const ctx = canvas.getContext("2d");
-  const image = ctx.getImageData(0, 0, width, height);
-  const d = image.data;
-  const curve = (v) => Math.max(0, Math.min(255, (v - 0.35) * 255 * 1.75));
-  for (let i = 0; i < d.length; i += 4) {
-    const bg = Math.max(90, 0.299 * paper[i] + 0.587 * paper[i + 1] + 0.114 * paper[i + 2]) * 1.02;
-    if (gray) d[i] = d[i + 1] = d[i + 2] = curve((0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / bg);
-    else { d[i] = curve(d[i] / bg); d[i + 1] = curve(d[i + 1] / bg); d[i + 2] = curve(d[i + 2] / bg); }
-  }
-  ctx.putImageData(image, 0, 0);
-  return canvas;
-}
-
-/** One page per picture, A4-sized on the long edge. */
-export async function imagesToPdf(files, look = "photo", status = () => {}) {
-  const out = await PDFDocument.create();
-  for (let i = 0; i < files.length; i++) {
-    status(`Adding picture ${i + 1} of ${files.length}…`);
-    let canvas = await imageToCanvas(files[i], 2200);
-    if (look !== "photo") canvas = enhance(canvas, look === "bw");
-    const png = look === "photo" && /png|gif|webp/.test(files[i].type);
-    const bytes = await canvasToBytes(canvas, png ? "image/png" : "image/jpeg", 0.85);
-    const image = png ? await out.embedPng(bytes) : await out.embedJpg(bytes);
-    const scale = 842 / Math.max(canvas.width, canvas.height);
-    const width = canvas.width * scale, height = canvas.height * scale;
-    out.addPage([width, height]).drawImage(image, { x: 0, y: 0, width, height });
-  }
-  return out.save();
-}
-
-const chooseLook = () => new Promise((resolve) => {
-  let chosen = null;
-  openSheet({
-    title: "How should it look?",
-    onClose: () => resolve(chosen),
-    build(body, sheet) {
-      const option = (value, label, note) => h("button.option", { onclick: () => { chosen = value; sheet.close(); } }, h("strong", {}, label), h("span", {}, note));
-      body.append(
-        option("color", "Clean document", "White paper, shadows removed"),
-        option("bw", "Black & white", "Smallest and crispest for text"),
-        option("photo", "Original photo", "No changes"));
-    },
+/** Offers to read a fresh scan so its words can be searched and copied. */
+function offerSearchable(model, uids, count) {
+  toast(`Scanned ${count} page${count > 1 ? "s" : ""}.`, {
+    type: "success",
+    duration: 9000,
+    action: "Make searchable",
+    onAction: () => withOverlay("Reading your scan…", async (status) => {
+      const lang = localStorage.getItem("folio.lang") || (navigator.language?.startsWith("es") ? "eng+spa" : "eng");
+      await makeSearchable(model, uids.filter((id) => model.page(id)), lang, (fraction, label) => label && status(label));
+      toast("The text can now be searched and copied.", { type: "success" });
+    }, "Couldn't read the text"),
   });
-});
+}
 
 /**
- * Adds files to the document at position `at`.
+ * Adds files to the document at position `at`. Pictures go through the scanner.
  * @returns the uids of the new pages
  */
 export async function addFiles(model, files, { at = model.pages.length, scanned = false } = {}) {
@@ -116,28 +77,67 @@ export async function addFiles(model, files, { at = model.pages.length, scanned 
     toast("Choose a PDF or a picture.", { type: "error" });
     return [];
   }
-  const images = files.filter((f) => !isPdf(f));
-  let look = "photo";
-  if (images.length && scanned) {
-    look = await chooseLook();
-    if (!look) return [];
-  }
   const wasEmpty = model.isEmpty;
+  const title = () => (scanned ? `Scan ${new Date().toISOString().slice(0, 10)}` : baseName(files[0].name));
   const added = [];
-  await withOverlay("Opening…", async (status) => {
-    if (wasEmpty) model.title = scanned ? `Scan ${new Date().toISOString().slice(0, 10)}` : baseName(files[0].name);
-    for (const file of files.filter(isPdf)) {
-      try {
-        const bytes = await readPdf(file, status);
-        if (bytes) added.push(...(await model.insert(bytes, file.name, at + added.length)));
-      } catch (e) {
-        console.error(e);
-        toast(`Couldn't open "${file.name}": ${e.message}`, { type: "error" });
+  const pdfs = files.filter(isPdf), images = files.filter((f) => !isPdf(f));
+  if (pdfs.length) {
+    await withOverlay("Opening…", async (status) => {
+      if (wasEmpty) model.title = title();
+      for (const file of pdfs) {
+        try {
+          const bytes = await readPdf(file, status);
+          if (bytes) added.push(...(await model.insert(bytes, file.name, at + added.length)));
+        } catch (e) {
+          console.error(e);
+          toast(`Couldn't open "${file.name}": ${e.message}`, { type: "error" });
+        }
       }
+    }, "Couldn't add that");
+  }
+  if (!images.length) return added;
+  try {
+    const scan = await openScanner({ files: images, camera: scanned });
+    if (scan) {
+      await withOverlay("Adding pages…", async () => {
+        if (model.isEmpty) model.title = title();
+        const uids = await model.insert(scan.bytes, "scan", at + added.length);
+        added.push(...uids);
+        if (scanned) offerSearchable(model, uids, scan.count);
+      }, "Couldn't add the scan");
     }
-    if (images.length) added.push(...(await model.insert(await imagesToPdf(images, look, status), "pictures", at + added.length)));
-  }, "Couldn't add that");
+  } catch (e) {
+    console.error(e);
+    toast(`Couldn't open the scanner: ${e.message}`, { type: "error" });
+  }
   return added;
+}
+
+/** Runs pages already in the document back through the scanner. */
+export async function cleanUpPages(model, uids) {
+  const entries = model.entries(uids);
+  let hasText = false;
+  for (const e of entries) {
+    const content = await (await model.previewPage(e)).getTextContent();
+    if (content.items.some((it) => it.str?.trim())) hasText = true;
+  }
+  if (hasText && !(await ask({ title: "Turn into a picture?", message: "This has real text, which cleaning up would turn into a picture. It's meant for scans and photos.", confirm: "Continue" }))) return;
+  const files = [];
+  const ready = await withOverlay("Preparing…", async () => {
+    for (const e of entries) {
+      const page = await model.pdfPage(e);
+      const canvas = await renderPage(page, { scale: 220 / 72, rotation: await model.rotationOf(e) });
+      files.push(new File([await canvasToBytes(canvas, "image/jpeg", 0.95)], "page.jpg", { type: "image/jpeg" }));
+    }
+    return true;
+  }, "Couldn't read the page");
+  if (!ready) return;
+  const scan = await openScanner({ files, camera: true, replace: true });
+  if (!scan) return;
+  await withOverlay("Updating…", async () => {
+    await model.replacePages(entries.map((e) => e.uid), await loadPdfLib(scan.bytes));
+    toast("Pages cleaned up.", { type: "success", action: "Undo", onAction: () => model.undo() });
+  }, "Couldn't update the pages");
 }
 
 export async function openFromDevice(model, options) {

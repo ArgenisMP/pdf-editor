@@ -9,7 +9,7 @@ import { toast } from "./ui/toast.js";
 import { openSheet, closeSheet, ask } from "./ui/sheet.js";
 import { safeName, pickFiles } from "./ui/files.js";
 import { forgetThumbnails } from "./ui/thumbs.js";
-import { addFiles, openFromDevice, scanWithCamera, addBlankPage } from "./tools/open.js";
+import { addFiles, openFromDevice, scanWithCamera, addBlankPage, cleanUpPages } from "./tools/open.js";
 import { saveSheet, splitSheet } from "./tools/save.js";
 import { wordSheet, imageExportSheet, textSheet, tablesSheet, picturesSheet } from "./tools/convert.js";
 import { findSheet, removeWatermarkSheet, watermarkSheet, numbersSheet, compressSheet } from "./tools/document.js";
@@ -66,6 +66,7 @@ const GROUPS = [
     ["camera", "Scan", () => scanWithCamera(model, { at: model.pages.length })],
     ["select", "Select", needsDocument(() => grid.setSelecting(true))],
     ["split", "Split", needsDocument(() => splitSheet(model, grid.selectedUids()))],
+    ["crop", "Clean up scan", needsDocument((uids) => cleanUpPages(model, uids || [grid.currentUid()]))],
   ]],
   ["Document", [
     ["stamp", "Watermark", needsDocument((uids) => watermarkSheet(model, uids))],
@@ -117,7 +118,7 @@ function addSheet() {
       body.append(
         model.isEmpty ? null : h("p.hint", {}, selected.length ? `New pages go after page ${at}.` : "New pages go at the end."),
         option("file", "PDF or pictures", "Merge files from this device", () => openFromDevice(model, { at })),
-        option("camera", "Scan with camera", "Photograph a paper document", () => scanWithCamera(model, { at })),
+        option("camera", "Scan with camera", "Photograph paper; it's straightened and cleaned", () => scanWithCamera(model, { at })),
         model.isEmpty ? null : option("plus", "Blank page", "Same size as the page before it", () => addBlankPage(model, at)),
         model.isEmpty ? null : h("h3", {}, "Or work on something else"),
         model.isEmpty ? null : option("file", "Open a different PDF", `“${model.title}” stays under Recent`, openAnother));

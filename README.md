@@ -14,7 +14,7 @@ other app. After the first visit it works without a connection.
 | **Pages** | Press and hold to drag pages into order. Select, rotate, copy, move, delete, extract. Merge PDFs and pictures, add blank pages. Split by ranges, every N pages, or selection. |
 | **Edit** | Sign (draw, type or photograph your signature, saved for next time). Add text and images. Edit existing text. Draw, highlight, redact. Fill forms. Find & replace. |
 | **Document** | Add or remove watermarks, page numbers, make a file smaller. |
-| **Scan** | Photograph paper; shadows are cleaned up. OCR (English, Spanish) to copy text or make a scan searchable. |
+| **Scan** | Finds the page in your photo, straightens it, removes shadows and colour casts. Color, Gray, B&W or Original; adjustable corners; many pages at once. OCR (English, Spanish) makes it searchable. |
 | **Convert** | Word, JPG/PNG, plain text, tables to Excel or CSV, extract pictures. |
 
 On a phone you can pinch to zoom a page, swipe between pages, and use the Back
@@ -26,6 +26,9 @@ there, especially on a shared phone.
 
 ## Worth knowing
 
+- **Scanning** works best with the whole page in the frame on a surface that
+  contrasts with it. If the edges can't be found (white paper on a white table),
+  drag the corners yourself. **Clean up scan** fixes pages already in a PDF.
 - **Edit text** removes the old words from the file and sets the new ones in a
   standard font sized to match, so the typeface can differ slightly. A few
   unusually built PDFs can only be painted over; the app says so when that
@@ -59,6 +62,7 @@ python3 -m http.server 8000
 js/core/    PDF work: document model, export, text editing, OCR, converters
 js/ui/      page grid, sheets, toasts, icons
 js/viewer/  the full-screen page editor and signatures
+js/scan/    the scanner: page detection, straightening, clean-up (in a worker)
 js/tools/   the tool panels
 js/app.js   wires it together
 vendor/     pdf.js (compatibility build), pdf-lib, fontkit, Tesseract.js, docx
