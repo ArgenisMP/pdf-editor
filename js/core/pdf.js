@@ -10,7 +10,11 @@ export const PDFLib = await import("../../vendor/pdf-lib/pdf-lib.esm.min.js");
 // One background worker for everything: each extra one costs a phone real memory.
 let worker = null;
 
-export function openPdfJs(bytes, password) {
+/**
+ * `preview` shrinks large pictures while they're decoded, off the main thread.
+ * It's for thumbnails only: anything that exports or reads a page needs them whole.
+ */
+export function openPdfJs(bytes, password, { preview = false } = {}) {
   if (!worker || worker.destroyed) worker = new pdfjsLib.PDFWorker();
   return pdfjsLib.getDocument({
     worker,
@@ -22,6 +26,7 @@ export function openPdfJs(bytes, password) {
     wasmUrl: PDFJS_DIR + "wasm/",
     isEvalSupported: false,
     fontExtraProperties: true, // font names and styles, for matching replacement text
+    ...(preview && { canvasMaxAreaInBytes: 1.6e6 }),
   }).promise;
 }
 

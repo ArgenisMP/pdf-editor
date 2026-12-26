@@ -1,6 +1,6 @@
 import { h, reducedMotion } from "./dom.js";
 import { icon } from "./icons.js";
-import { thumbnail, copyCanvas, thumbKey } from "./thumbs.js";
+import { thumbnail, copyCanvas, turnCanvas, thumbKey, rememberThumbnail, holdThumbnails } from "./thumbs.js";
 
 const LONG_PRESS = 300;
 
@@ -21,6 +21,18 @@ export class PageGrid {
         this.paint(item.target);
       }
     }, { root: scroller, rootMargin: "400px" });
+    // Pictures far off screen are given back; they're drawn again on return.
+    this.releaser = new IntersectionObserver((items) => {
+      for (const item of items) if (!item.isIntersecting) this.release(item.target);
+    }, { root: scroller, rootMargin: "2500px" });
+    let lastTop = 0, lastTime = 0;
+    scroller.addEventListener("scroll", () => {
+      const now = performance.now();
+      const speed = Math.abs(scroller.scrollTop - lastTop) / Math.max(16, now - lastTime);
+      lastTop = scroller.scrollTop;
+      lastTime = now;
+      if (speed > 0.25) holdThumbnails();
+    }, { passive: true });
     // Must be registered before a touch begins for preventDefault to stop scrolling mid-gesture.
     container.addEventListener("touchmove", (e) => { if (this.gesture?.lifted) e.preventDefault(); }, { passive: false });
     container.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -117,8 +129,9 @@ export class PageGrid {
       card.setAttribute("aria-label", `Page ${i + 1}`);
       const key = thumbKey(entry);
       if (card.dataset.key !== key) {
+        const before = card.dataset.key;
         card.dataset.key = key;
-        this.observer.observe(card);
+        if (!this.turn(card, entry, before)) this.observer.observe(card);
       }
     });
 
@@ -168,18 +181,62 @@ export class PageGrid {
     return card;
   }
 
+  show(card, canvas) {
+    const paper = card.querySelector(".paper");
+    // Fade in over the placeholder only; swapping one picture for another must not blink.
+    paper.classList.toggle("fresh", paper.classList.contains("loading"));
+    paper.replaceChildren(canvas);
+    paper.style.aspectRatio = `${canvas.width} / ${canvas.height}`;
+    paper.classList.toggle("wide", canvas.width / canvas.height > 0.75);
+    paper.classList.remove("loading");
+    this.releaser.observe(card);
+  }
+
+  release(card) {
+    const paper = card.querySelector(".paper");
+    if (!paper.querySelector("canvas") || card.classList.contains("leaving")) return;
+    paper.replaceChildren();
+    paper.classList.add("loading");
+    this.releaser.unobserve(card);
+    this.observer.observe(card);
+  }
+
+  /** A rotated page is the same picture turned, so turn it at once instead of redrawing. */
+  turn(card, entry, previous) {
+    if (!previous) return false;
+    const [source, page, rotation] = previous.split(":");
+    const canvas = card.querySelector(".paper canvas");
+    const degrees = (entry.rotation - +rotation + 360) % 360;
+    if (!canvas || source !== entry.sourceId || +page !== entry.pageIndex || !degrees) return false;
+    const turned = turnCanvas(canvas, degrees);
+    rememberThumbnail(entry, copyCanvas(turned));
+    const paper = card.querySelector(".paper");
+    const from = paper.getBoundingClientRect();
+    this.show(card, turned);
+    if (!reducedMotion()) {
+      const to = paper.getBoundingClientRect();
+      const spin = degrees === 270 ? 90 : -degrees;
+      const scale = degrees % 180 ? from.width / to.height || 1 : 1;
+      paper.animate([{ transform: `rotate(${spin}deg) scale(${scale})` }, { transform: "none" }], { duration: 260, easing: "cubic-bezier(.3,.7,.1,1)" });
+    }
+    return true;
+  }
+
   async paint(card) {
     const entry = this.model.page(card.dataset.uid);
     if (!entry) return;
     const key = thumbKey(entry);
+    const wanted = () => {
+      if (!card.isConnected || card.dataset.key !== key) return false;
+      const r = card.getBoundingClientRect(), view = this.scroller.getBoundingClientRect();
+      return r.bottom > view.top - 500 && r.top < view.bottom + 500;
+    };
     try {
-      const canvas = copyCanvas(await thumbnail(this.model, entry));
+      const canvas = await thumbnail(this.model, entry, wanted);
       if (card.dataset.key !== key) return;
-      const paper = card.querySelector(".paper");
-      paper.replaceChildren(canvas);
-      paper.style.aspectRatio = `${canvas.width} / ${canvas.height}`;
-      paper.classList.toggle("wide", canvas.width / canvas.height > 0.75);
-      paper.classList.remove("loading");
+      // Scrolled away before its turn: ask again when it comes back.
+      if (!canvas) return this.observer.observe(card);
+      this.show(card, copyCanvas(canvas));
     } catch (e) {
       console.warn("Thumbnail failed:", e);
       if (card.dataset.key !== key) return;

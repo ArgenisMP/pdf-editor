@@ -157,7 +157,7 @@ function wrapsInto(row, previous) {
 export async function findTables(model, uids) {
   const tables = [];
   for (const entry of model.entries(uids)) {
-    const page = await model.pdfPage(entry);
+    const page = await model.previewPage(entry);
     const viewport = page.getViewport({ scale: 1, rotation: await model.rotationOf(entry) });
     const number = model.index(entry.uid) + 1;
     let words = await wordsOf(page, viewport);

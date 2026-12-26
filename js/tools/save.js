@@ -48,9 +48,9 @@ export function saveSheet(model, uids) {
       const name = h("input.input", { value: uids ? `${model.title} - pages` : model.title, "aria-label": "File name", autocomplete: "off" });
       const flatten = h("input", { type: "checkbox" });
       const flattenRow = h("label.check", { hidden: true }, flatten, "Lock filled-in form fields");
-      model.pdfPage(model.entries(uids)[0]).then(async () => {
+      model.previewPage(model.entries(uids)[0]).then(async () => {
         for (const e of model.entries(uids)) {
-          if ((await (await model.pdfPage(e)).getAnnotations()).some((a) => a.subtype === "Widget")) { flattenRow.hidden = false; break; }
+          if ((await (await model.previewPage(e)).getAnnotations()).some((a) => a.subtype === "Widget")) { flattenRow.hidden = false; break; }
         }
       });
       const make = async () => {

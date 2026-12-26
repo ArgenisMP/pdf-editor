@@ -9,7 +9,7 @@ async function eachPage(model, uids, draw) {
   const fonts = fontCache(doc);
   const entries = model.entries(uids);
   for (let i = 0; i < entries.length; i++) {
-    const space = viewSpace(await model.pdfPage(entries[i]), await model.rotationOf(entries[i]));
+    const space = viewSpace(await model.previewPage(entries[i]), await model.rotationOf(entries[i]));
     const page = doc.getPage(i);
     beginView(page, space);
     await draw(page, space, fonts, i, entries.length);

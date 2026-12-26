@@ -155,7 +155,7 @@ export async function addBlankPage(model, at = model.pages.length) {
   let size = [595, 842];
   const neighbour = model.pages[Math.max(0, at - 1)];
   if (neighbour) {
-    const page = await model.pdfPage(neighbour);
+    const page = await model.previewPage(neighbour);
     const v = page.getViewport({ scale: 1, rotation: await model.rotationOf(neighbour) });
     size = [v.width, v.height];
   }

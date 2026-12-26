@@ -1,6 +1,6 @@
 // Full-screen page editor. Everything placed on the page is a movable object
 // until you leave the page (or press Done), when it is written into the PDF.
-import { pdfjsLib, renderPage } from "../core/pdf.js";
+import { viewRotation } from "../core/pdf.js";
 import { viewSpace, cssFont } from "../core/draw.js";
 import { h, nextFrame, reducedMotion } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -12,6 +12,7 @@ import { pickFiles, imageToCanvas } from "../ui/files.js";
 import { chooseSignature } from "./signature.js";
 import { bake, inkPath } from "./bake.js";
 import { readLines, rewriteLine } from "./textedit.js";
+import { Sheets, isFillable } from "./sheets.js";
 
 const TOOLS = [
   ["sign", "Sign"], ["text", "Text"], ["edit", "Edit text", "edittext"], ["draw", "Draw"], ["highlight", "Highlight"],
@@ -67,6 +68,7 @@ export class Viewer {
       h("button.tool", { "data-tool": key, onclick: () => this.pickTool(key) }, h("span", { html: icon(ic) }), h("span", {}, label))));
     this.root = h("div.viewer", { hidden: true, role: "dialog", "aria-label": "Page editor" }, bar, h("div.stage-wrap", {}, this.stage, this.hint), this.options, this.toolbar);
     document.body.append(this.root);
+    this.sheets = new Sheets(this);
     this.bindStage();
     addEventListener("resize", () => this.resized());
     addEventListener("keydown", (e) => this.key(e));
@@ -106,55 +108,89 @@ export class Viewer {
     document.body.classList.add("viewing");
     this.closeLayer = pushLayer(() => this.leave());
     this.tool = "select";
-    await this.show(uid, from);
-    if (tool && this.isOpen) this.pickTool(tool);
-    else if (this.isOpen) this.setTool("select");
+    this.shown = null;
+    await this.show(uid);
+    if (from && !reducedMotion()) {
+      // Grow out of the thumbnail that was tapped, while the sharp page is drawn.
+      const to = this.paper.getBoundingClientRect();
+      this.paper.animate([
+        { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`, transformOrigin: "0 0" },
+        { transform: "none", transformOrigin: "0 0" },
+      ], { duration: 260, easing: "cubic-bezier(.2,.8,.15,1)" });
+    }
+    await this.ready;
+    if (!this.isOpen) return;
+    if (tool) this.pickTool(tool);
+    else this.setTool("select");
   }
 
-  async show(uid, from) {
+  /**
+   * Puts a page on screen at once, using whatever picture is to hand.
+   * `this.ready` resolves when it has been drawn sharply and can be worked on.
+   */
+  async show(uid) {
     const entry = this.model.page(uid);
+    const same = this.shown === uid;
     this.uid = uid;
     this.entry = entry;
     this.objects = [];
     this.selected = null;
     this.form = new Map();
     this.lines = null;
-    this.layer.replaceChildren();
-    this.canvasHolder.replaceChildren();
-    this.page = await this.model.pdfPage(entry);
-    const rotation = await this.model.rotationOf(entry);
-    this.space = viewSpace(this.page, rotation);
-    this.rotation = rotation;
+    this.widgets = [];
+    this.page = null;
+    this.renderAbort?.abort();
+    const preview = await this.model.previewPage(entry);
+    if (this.uid !== uid) return;
+    this.rotation = viewRotation(preview, entry.rotation);
+    this.space = viewSpace(preview, this.rotation);
     const i = this.model.index(uid);
     this.title.textContent = `${i + 1} / ${this.model.pages.length}`;
     this.prev.disabled = i === 0;
     this.nextButton.disabled = i === this.model.pages.length - 1;
+    this.layer.replaceChildren();
     this.layer.style.width = `${this.space.width}px`;
     this.layer.style.height = `${this.space.height}px`;
     this.fit(false);
-    await this.render();
-    if (from && !reducedMotion()) {
-      // Grow out of the thumbnail that was tapped.
-      const to = this.paper.getBoundingClientRect();
-      this.paper.animate([
-        { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`, transformOrigin: "0 0" },
-        { transform: "none", transformOrigin: "0 0" },
-      ], { duration: 280, easing: "cubic-bezier(.2,.8,.15,1)" });
+    this.sheets.clear();
+    // Redrawing the page already on screen keeps the old picture until the new one is ready.
+    if (!same) {
+      const stand = this.sheets.stand(entry, false) || this.sheets.stand(entry, true);
+      this.canvasHolder.replaceChildren(...(stand ? [stand] : []));
     }
-    const widgets = (await this.page.getAnnotations()).filter((a) => a.subtype === "Widget" && !a.readOnly && !a.pushButton && a.fieldType !== "Sig");
+    this.shown = uid;
+    this.ready = this.finishShowing(entry).catch((e) => {
+      console.error(e);
+      toast("This page can't be shown on this device.", { type: "error" });
+    });
+  }
+
+  async finishShowing(entry) {
+    const page = await this.model.pdfPage(entry);
+    const widgets = (await page.getAnnotations()).filter(isFillable);
+    if (this.entry !== entry) return;
+    this.page = page;
     this.widgets = widgets;
     const fill = this.toolbar.querySelector('[data-tool="form"]');
     fill.hidden = !widgets.length;
     fill.style.order = -1; // when a page has fields, filling them comes first
+    if (this.idle) this.tool = widgets.length ? "form" : "select";
     // No emitDraft here: showing a page must not erase a draft about to be restored.
     this.refresh(false);
+    await this.render();
+    if (this.entry === entry) this.sheets.prepare().catch((e) => console.warn(e));
+  }
+
+  /** The zoom at which a page of this size fits the screen. */
+  fitFor({ width, height }) {
+    const { clientWidth, clientHeight } = this.stage;
+    const pad = clientWidth < 600 ? 16 : 56;
+    return Math.max(0.1, Math.min((clientWidth - pad) / width, (clientHeight - pad) / height, 2));
   }
 
   fit(rerender = true) {
-    const { clientWidth, clientHeight } = this.stage;
-    this.stageWidth = clientWidth;
-    const pad = clientWidth < 600 ? 16 : 56;
-    this.fitZoom = Math.max(0.1, Math.min((clientWidth - pad) / this.space.width, (clientHeight - pad) / this.space.height, 2));
+    this.stageWidth = this.stage.clientWidth;
+    this.fitZoom = this.fitFor(this.space);
     this.setZoom(this.fitZoom, null, rerender);
   }
 
@@ -180,23 +216,20 @@ export class Viewer {
   }
 
   async render() {
+    if (!this.page) return;
     this.renderAbort?.abort();
     const abort = (this.renderAbort = new AbortController());
-    const uid = this.uid;
+    const { entry, page } = this;
+    const forms = this.tool === "form";
+    const scale = this.zoom * this.sheets.density;
     try {
-      const canvas = document.createElement("canvas");
-      const scale = this.zoom * Math.min(window.devicePixelRatio || 1, 2.5);
-      let viewport = this.page.getViewport({ scale, rotation: this.rotation });
-      if (viewport.width * viewport.height > 16e6) viewport = this.page.getViewport({ scale: scale * Math.sqrt(16e6 / (viewport.width * viewport.height)), rotation: this.rotation });
-      canvas.width = Math.floor(viewport.width);
-      canvas.height = Math.floor(viewport.height);
-      const task = this.page.render({
-        canvas, viewport,
-        annotationMode: this.tool === "form" ? pdfjsLib.AnnotationMode.ENABLE_FORMS : pdfjsLib.AnnotationMode.ENABLE,
-      });
-      abort.signal.addEventListener("abort", () => task.cancel());
-      await task.promise;
-      if (uid === this.uid && !abort.signal.aborted) this.canvasHolder.replaceChildren(canvas);
+      let canvas = this.sheets.get(entry, forms, scale);
+      if (!canvas) {
+        canvas = await this.sheets.draw(page, this.rotation, scale, forms, abort.signal);
+        // Zoomed-in pictures are big; only page-sized ones are worth keeping.
+        if (this.zoom <= this.fitZoom * 1.05) this.sheets.put(entry, forms, scale, canvas);
+      }
+      if (this.entry === entry && !abort.signal.aborted) this.canvasHolder.replaceChildren(canvas);
     } catch (e) {
       if (e?.name === "RenderingCancelledException") return;
       console.error(e);
@@ -237,22 +270,37 @@ export class Viewer {
     return this.committing;
   }
 
+  neighbour(direction) {
+    return this.model.pages[this.model.index(this.uid) + direction]?.uid;
+  }
+
   async step(direction) {
-    if (this.stepping) return;
-    const next = this.model.pages[this.model.index(this.uid) + direction]?.uid;
-    if (!next) return;
+    const next = this.neighbour(direction);
+    if (this.stepping || !next) return;
     this.stepping = true;
     const tool = this.tool;
     try {
-      if (!(await this.commit())) return;
+      this.editing?.blur();
+      await this.sheets.slide(direction);
+      if (!(await this.commit())) return await this.sheets.settle();
       this.tool = "select";
       await this.show(next);
-      if (!reducedMotion()) this.paper.animate([{ opacity: 0, transform: `translateX(${direction * 40}px)` }, { opacity: 1, transform: "none" }], { duration: 220, easing: "ease-out" });
-      if (tool !== "select" && tool !== "form") this.pickTool(tool);
-      else this.setTool("select");
     } finally {
       this.stepping = false;
     }
+    await this.ready;
+    if (this.uid === next && tool !== "select" && tool !== "form") this.pickTool(tool);
+  }
+
+  /** The page goes back into its place in the list. */
+  shrink() {
+    const to = this.hooks.cardRect?.(this.uid);
+    if (!to || reducedMotion() || to.bottom < 0 || to.top > innerHeight) return;
+    const from = this.paper.getBoundingClientRect();
+    this.paper.animate([
+      { transform: "none", transformOrigin: "0 0" },
+      { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${to.width / from.width}, ${to.height / from.height})`, transformOrigin: "0 0" },
+    ], { duration: 220, easing: "cubic-bezier(.3,.7,.2,1)", fill: "forwards" });
   }
 
   /** Saves what's pending, then closes. Resolves false, and stays open, if saving failed. */
@@ -276,9 +324,15 @@ export class Viewer {
     }
     this.isOpen = false;
     this.renderAbort?.abort();
+    this.shrink();
+    this.sheets.reset();
     this.root.classList.remove("visible");
     document.body.classList.remove("viewing");
-    setTimeout(() => { if (!this.isOpen) this.root.hidden = true; }, 200);
+    setTimeout(() => {
+      if (this.isOpen) return;
+      this.root.hidden = true;
+      this.paper.getAnimations().forEach((a) => a.cancel());
+    }, 240);
   }
 
   async undo() {
@@ -294,7 +348,9 @@ export class Viewer {
     const tool = this.tool;
     this.tool = "select";
     await this.show(this.uid);
+    await this.ready;
     if (tool !== "select") this.pickTool(tool);
+    else this.setTool("select");
     toast("Undone.");
   }
 
@@ -349,6 +405,7 @@ export class Viewer {
     const uid = this.uid;
     await withOverlay("Reading the text…", async () => {
       await this.show(uid);
+      await this.ready;
       this.lines = await readLines(this.model, uid);
     }, "Couldn't read this page's text");
     if (!this.lines?.lines.length) {
@@ -383,6 +440,7 @@ export class Viewer {
             if (result === "covered") toast("This text couldn't be removed from the file, so it was painted over instead. Use Redact if it's sensitive.", { duration: 7000 });
             if (this.uid !== uid) return;
             await this.show(uid);
+            await this.ready;
             this.lines = await readLines(this.model, uid);
             this.tool = "edittext";
             this.refresh();
@@ -634,38 +692,72 @@ export class Viewer {
     let pinch = null, swipe = null, stroke = null, lastTap = { time: 0 };
 
     const cancelStroke = () => { stroke?.preview.remove(); stroke = null; };
+    const spread = ([a, b]) => ({ distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 });
+
+    // While fingers are down the page is only transformed, which costs nothing;
+    // it is laid out and redrawn once, when they lift.
+    const endPinch = () => {
+      if (!pinch) return;
+      const { point, zoom, scale, last } = pinch;
+      pinch = null;
+      this.paper.style.transform = this.paper.style.transformOrigin = "";
+      this.setZoom(zoom * scale, null);
+      const r = this.paper.getBoundingClientRect();
+      stage.scrollLeft += r.left + point[0] * this.zoom - last.x;
+      stage.scrollTop += r.top + point[1] * this.zoom - last.y;
+    };
 
     stage.addEventListener("touchstart", (e) => {
-      if (e.touches.length === 2) {
+      if (e.touches.length === 2 && this.space) {
         cancelStroke();
+        if (swipe?.active) this.sheets.settle();
         swipe = null;
-        const [a, b] = e.touches;
-        pinch = { distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), zoom: this.zoom, x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
+        const start = spread(e.touches);
+        const r = this.paper.getBoundingClientRect();
+        pinch = { start, last: start, zoom: this.zoom, scale: 1, point: this.pointAt(start.x, start.y) };
+        this.paper.style.transformOrigin = `${start.x - r.left}px ${start.y - r.top}px`;
         e.preventDefault();
-      } else if (e.touches.length === 1 && this.idle && !e.target.closest(".obj, .field-box") && stage.scrollWidth <= stage.clientWidth + 2) {
-        swipe = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      } else if (e.touches.length === 1 && this.idle && !this.stepping && !e.target.closest(".obj, .field-box") && stage.scrollWidth <= stage.clientWidth + 2) {
+        swipe = { x: e.touches[0].clientX, y: e.touches[0].clientY, time: e.timeStamp, active: false };
       }
     }, { passive: false });
+
     stage.addEventListener("touchmove", (e) => {
-      if (!pinch || e.touches.length < 2) return;
-      e.preventDefault();
-      const [a, b] = e.touches;
-      const x = (a.clientX + b.clientX) / 2, y = (a.clientY + b.clientY) / 2;
-      stage.scrollLeft -= x - pinch.x;
-      stage.scrollTop -= y - pinch.y;
-      pinch.x = x;
-      pinch.y = y;
-      this.setZoom(pinch.zoom * (Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / pinch.distance), { x, y });
-    }, { passive: false });
-    stage.addEventListener("touchend", (e) => {
-      if (e.touches.length < 2) pinch = null;
-      if (swipe && !e.touches.length) {
-        const t = e.changedTouches[0];
-        const dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
-        swipe = null;
-        if (Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy)) this.step(dx < 0 ? 1 : -1);
+      if (pinch && e.touches.length >= 2) {
+        e.preventDefault();
+        const now = spread(e.touches);
+        pinch.scale = Math.max(this.fitZoom * 0.8, Math.min(8, pinch.zoom * (now.distance / pinch.start.distance))) / pinch.zoom;
+        pinch.last = now;
+        this.paper.style.transform = `translate(${now.x - pinch.start.x}px, ${now.y - pinch.start.y}px) scale(${pinch.scale})`;
+        return;
       }
-    });
+      if (!swipe || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - swipe.x, dy = e.touches[0].clientY - swipe.y;
+      if (!swipe.active) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { swipe = null; return; }
+        if (Math.abs(dx) < 8) return;
+        swipe.active = true;
+      }
+      if (e.cancelable) e.preventDefault();
+      // Pulling past the first or last page resists.
+      swipe.offset = this.neighbour(dx < 0 ? 1 : -1) ? dx : dx * 0.25;
+      this.sheets.drag(swipe.offset);
+    }, { passive: false });
+
+    const release = (e) => {
+      if (e.touches.length < 2) endPinch();
+      if (!swipe || e.touches.length) return;
+      const { active, offset = 0, time } = swipe;
+      swipe = null;
+      if (!active) return;
+      const direction = offset < 0 ? 1 : -1;
+      const flick = Math.abs(offset) > 30 && Math.abs(offset) / Math.max(1, e.timeStamp - time) > 0.4;
+      if (e.type === "touchend" && this.neighbour(direction) && (flick || Math.abs(offset) > stage.clientWidth * 0.3)) this.step(direction);
+      else this.sheets.settle();
+    };
+    stage.addEventListener("touchend", release);
+    stage.addEventListener("touchcancel", release);
+
     stage.addEventListener("wheel", (e) => {
       if (!e.ctrlKey) return;
       e.preventDefault();
@@ -728,7 +820,15 @@ export class Viewer {
       this.select(null);
       const now = e.timeStamp;
       if (now - lastTap.time < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) {
+        const before = this.paper.getBoundingClientRect();
         this.setZoom(this.zoom > this.fitZoom * 1.3 ? this.fitZoom : this.fitZoom * 2.5, { x: e.clientX, y: e.clientY });
+        const after = this.paper.getBoundingClientRect();
+        if (!reducedMotion()) {
+          this.paper.animate([
+            { transform: `translate(${before.left - after.left}px, ${before.top - after.top}px) scale(${before.width / after.width})`, transformOrigin: "0 0" },
+            { transform: "none", transformOrigin: "0 0" },
+          ], { duration: 220, easing: "cubic-bezier(.3,.7,.2,1)" });
+        }
         lastTap = { time: 0 };
       } else lastTap = { time: now, x: e.clientX, y: e.clientY };
     });

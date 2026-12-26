@@ -111,7 +111,7 @@ export function removeWatermarkSheet(model) {
           const viewport = page.getViewport({ scale: 1 });
           const after = await renderPage(page, { scale: 220 / viewport.width });
           pdfjs.loadingTask.destroy();
-          const before = await renderPage(await model.pdfPage(model.pages[c.first]), { scale: 220 / viewport.width, rotation: await model.rotationOf(model.pages[c.first]) });
+          const before = await renderPage(await model.previewPage(model.pages[c.first]), { scale: 220 / viewport.width, rotation: await model.rotationOf(model.pages[c.first]) });
           const remove = () => {
             sheet.close();
             withOverlay("Removing…", async () => {

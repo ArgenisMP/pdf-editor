@@ -131,7 +131,7 @@ async function flattenRedacted(doc, boxes) {
   return out;
 }
 
-const spaceOf = async (model, entry) => viewSpace(await model.pdfPage(entry), await model.rotationOf(entry));
+const spaceOf = async (model, entry) => viewSpace(await model.previewPage(entry), await model.rotationOf(entry));
 
 /**
  * Applies the editor's pending objects and form values for page `uid`.

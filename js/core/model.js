@@ -5,13 +5,14 @@ import { openPdfJs, viewRotation } from "./pdf.js";
 import { assemble, collectGarbage, trimResources } from "./assemble.js";
 
 const uid = () => Math.random().toString(36).slice(2, 10);
+const SMALL_FILE = 2 * 1024 * 1024;
 const MAX_HISTORY = 30;
 // Phones kill pages that hold too much, so keep less undo there.
 const MAX_HELD_BYTES = (globalThis.matchMedia?.("(pointer: coarse)").matches ? 80 : 200) * 1024 * 1024;
 
 export class DocumentModel {
   constructor() {
-    this.sources = new Map(); // id -> { id, name, bytes, pdfjs (opened when needed), pageCount }
+    this.sources = new Map(); // id -> { id, name, bytes, full, preview (opened when needed), pageCount }
     this.id = null; // the open document
     this.pages = []; // { uid, sourceId, pageIndex, rotation }
     this.history = [];
@@ -32,20 +33,32 @@ export class DocumentModel {
   page(id) { return this.pages[this.index(id)]; }
 
   async createSource(bytes, name, id = uid()) {
-    const pdfjs = openPdfJs(bytes);
-    const source = { id, name, bytes, pdfjs, pageCount: (await pdfjs).numPages };
+    const source = { id, name, bytes, full: null, preview: null };
+    source.pageCount = (await this.open(source, true)).numPages;
     this.sources.set(id, source);
     return source;
   }
 
+  /** Only picture-heavy files are worth a second, smaller reader for thumbnails. */
+  open(source, preview) {
+    if (source.bytes.length < SMALL_FILE) preview = false;
+    const key = preview ? "preview" : "full";
+    source[key] ||= openPdfJs(source.bytes, undefined, { preview });
+    return source[key];
+  }
+
+  /** The page at full quality: for viewing, converting and reading. */
   async pdfPage(entry) {
-    const source = this.sources.get(entry.sourceId);
-    source.pdfjs ||= openPdfJs(source.bytes);
-    return (await source.pdfjs).getPage(entry.pageIndex + 1);
+    return (await this.open(this.sources.get(entry.sourceId), false)).getPage(entry.pageIndex + 1);
+  }
+
+  /** The same page with pictures shrunk: for thumbnails and measurements. */
+  async previewPage(entry) {
+    return (await this.open(this.sources.get(entry.sourceId), true)).getPage(entry.pageIndex + 1);
   }
 
   async rotationOf(entry) {
-    return viewRotation(await this.pdfPage(entry), entry.rotation);
+    return viewRotation(await this.previewPage(entry), entry.rotation);
   }
 
   commit(pages) {
@@ -72,8 +85,10 @@ export class DocumentModel {
   }
 
   close(source) {
-    source.pdfjs?.then((pdfjs) => pdfjs.loadingTask.destroy(), () => {});
-    source.pdfjs = null;
+    for (const key of ["full", "preview"]) {
+      source[key]?.then((pdfjs) => pdfjs.loadingTask.destroy(), () => {});
+      source[key] = null;
+    }
   }
 
   async insert(bytes, name, at = this.pages.length) {

@@ -7,7 +7,7 @@ import { fontCache, drawReplacement, viewSpace, beginView, endView, hexColor } f
 
 /** Loads the editable text of one working page. Boxes are in view space. */
 export async function readLines(model, uid) {
-  const space = viewSpace(await model.pdfPage(model.page(uid)), await model.rotationOf(model.page(uid)));
+  const space = viewSpace(await model.previewPage(model.page(uid)), await model.rotationOf(model.page(uid)));
   const doc = await model.materialize([uid]);
   const pdfjs = await openPdfJs(await doc.save());
   const analysis = await analyzePage(await pdfjs.getPage(1));

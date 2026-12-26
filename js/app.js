@@ -8,6 +8,7 @@ import { icon } from "./ui/icons.js";
 import { toast } from "./ui/toast.js";
 import { openSheet, closeSheet, ask } from "./ui/sheet.js";
 import { safeName, pickFiles } from "./ui/files.js";
+import { forgetThumbnails } from "./ui/thumbs.js";
 import { addFiles, openFromDevice, scanWithCamera, addBlankPage } from "./tools/open.js";
 import { saveSheet, splitSheet } from "./tools/save.js";
 import { wordSheet, imageExportSheet, textSheet, tablesSheet, picturesSheet } from "./tools/convert.js";
@@ -15,7 +16,7 @@ import { findSheet, removeWatermarkSheet, watermarkSheet, numbersSheet, compress
 
 const $ = (s) => document.querySelector(s);
 const model = new DocumentModel();
-const viewer = new Viewer(model);
+const viewer = new Viewer(model, { cardRect: (uid) => grid.card(uid)?.querySelector(".paper").getBoundingClientRect() });
 
 const grid = new PageGrid($("#scroller"), $("#grid"), model, {
   open: (uid, from) => viewer.open(uid, { from }),
@@ -42,7 +43,7 @@ async function openForm() {
   const start = Math.max(0, model.index(grid.currentUid()));
   for (let i = 0; i < model.pages.length; i++) {
     const entry = model.pages[(start + i) % model.pages.length];
-    const annotations = await (await model.pdfPage(entry)).getAnnotations();
+    const annotations = await (await model.previewPage(entry)).getAnnotations();
     if (annotations.some((a) => a.subtype === "Widget" && !a.readOnly && !a.pushButton)) return viewer.open(entry.uid);
   }
   toast("This PDF has no form fields. Use Add text to write on the page.");
@@ -166,6 +167,7 @@ function hold(id, release = null) {
 /** Keeps the lock and the "last opened" pointer on whatever is on screen. */
 function track() {
   if (model.id === held.id) return;
+  forgetThumbnails();
   hold(model.id);
   if (!held.id) return;
   const mine = held;
