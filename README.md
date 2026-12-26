@@ -27,8 +27,10 @@ there, especially on a shared phone.
 ## Worth knowing
 
 - **Scanning** works best with the whole page in the frame on a surface that
-  contrasts with it. If the edges can't be found (white paper on a white table),
-  drag the corners yourself. **Clean up scan** fixes pages already in a PDF.
+  contrasts with it. When unsure, the app shows you the corners to check. Curled
+  or folded paper stays a bit bent. **Clean up scan** fixes pages already in a PDF.
+- **Pictures you add** are only cropped and cleaned when a page is clearly in
+  them. Others go in exactly as they are; tap **Scan it** if it was a document.
 - **Edit text** removes the old words from the file and sets the new ones in a
   standard font sized to match, so the typeface can differ slightly. A few
   unusually built PDFs can only be painted over; the app says so when that

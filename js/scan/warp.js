@@ -74,7 +74,12 @@ export function straighten(image, corners, maxSide = 3000) {
   const whole = corners.every(([x, y], i) => Math.abs(x - [0, 1, 1, 0][i]) < 0.002 && Math.abs(y - [0, 0, 1, 1][i]) < 0.002);
   const points = corners.map(([x, y]) => [x * sw, y * sh]);
   const shape = paperShape(whole ? sw / sh : trueAspect(points, sw, sh));
-  if (whole) shape.aspect = sw / sh;
+  // An uncut picture keeps its own proportions; it only counts as A4 or Letter
+  // if it already is that shape, or it would be squeezed to fit.
+  if (whole) {
+    if (Math.abs(shape.aspect - sw / sh) > 0.004 * shape.aspect) shape.name = "";
+    shape.aspect = sw / sh;
+  }
   const [tl, tr, br, bl] = points;
   const across = Math.max(Math.hypot(tr[0] - tl[0], tr[1] - tl[1]), Math.hypot(br[0] - bl[0], br[1] - bl[1]));
   const down = Math.max(Math.hypot(bl[0] - tl[0], bl[1] - tl[1]), Math.hypot(br[0] - tr[0], br[1] - tr[1]));

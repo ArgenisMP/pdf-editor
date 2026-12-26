@@ -125,6 +125,57 @@ function plausible(q, w, h) {
   return area(q) > w * h * 0.1;
 }
 
+/** The colour of the blank paper inside an outline: a high value in each channel. */
+function paperColour(q, channels, w, h) {
+  const samples = [[], [], []];
+  const [tl, tr, br, bl] = q;
+  for (let v = 0; v < 16; v++) for (let u = 0; u < 16; u++) {
+    const s = (u + 0.5) / 16, t = (v + 0.5) / 16;
+    const x = (tl[0] * (1 - s) + tr[0] * s) * (1 - t) + (bl[0] * (1 - s) + br[0] * s) * t;
+    const y = (tl[1] * (1 - s) + tr[1] * s) * (1 - t) + (bl[1] * (1 - s) + br[1] * s) * t;
+    const p = Math.min(h - 1, Math.max(0, y | 0)) * w + Math.min(w - 1, Math.max(0, x | 0));
+    for (let c = 0; c < 3; c++) samples[c].push(channels[c][p]);
+  }
+  return samples.map((list) => list.sort((a, b) => a - b)[Math.floor(list.length * 0.8)]);
+}
+
+/**
+ * Whether blank paper carries on beyond side `i`: the same surface just inside
+ * and outside it, or outside it the very colour of the paper within.
+ */
+function papery(q, i, paper, { nx, ny }, channels, w, h) {
+  const [ax, ay] = q[i], [bx, by] = q[(i + 1) % 4];
+  let same = 0, matching = 0, looked = 0;
+  for (let k = 0; k < 30; k++) {
+    const t = 0.08 + (0.84 * k) / 29;
+    const x = ax + (bx - ax) * t, y = ay + (by - ay) * t;
+    const ix = Math.round(x + nx * 9), iy = Math.round(y + ny * 9);
+    if (ix < 0 || iy < 0 || ix >= w || iy >= h) continue;
+    const p = iy * w + ix;
+    let alike = false, papers = false, outside = false;
+    // Look a little further too: a title bar or rule can sit just past a false edge.
+    for (const reach of [14, 26, 38, 52, 66]) {
+      const ox = Math.round(x - nx * reach), oy = Math.round(y - ny * reach);
+      if (ox < 0 || oy < 0 || ox >= w || oy >= h) break;
+      outside = true;
+      const o = oy * w + ox;
+      let apart = 0, light = 0, fromPaper = 0;
+      for (let c = 0; c < 3; c++) {
+        apart = Math.max(apart, Math.abs(channels[c][p] - channels[c][o]));
+        fromPaper = Math.max(fromPaper, Math.abs(channels[c][o] - paper[c]));
+        light += channels[c][o];
+      }
+      if (reach === 14 && apart < 14 && light > 270) alike = true;
+      if (fromPaper < 24 && light > 270) papers = true;
+    }
+    if (!outside) continue;
+    looked++;
+    if (alike) same++;
+    if (papers) matching++;
+  }
+  return looked > 15 && (same > looked * 0.65 || matching > looked * 0.65);
+}
+
 /**
  * How many sides carry straight on past a corner with the same step in colour.
  * A sheet's edges stop at its corners; a box cut off by a printed line doesn't.
@@ -199,10 +250,12 @@ function judge(q, channels, g, w, h, threshold) {
     sides.push({ score: (support * 0.6 + contrast * 0.2 + lighter * 0.2) * printed, border: inside < SAMPLES / 2, step: mean.map((m) => (seen ? m / seen : 0)), nx, ny });
   }
   const overrun = continues(q, sides, channels, w, h);
+  const paper = paperColour(q, channels, w, h);
+  for (let i = 0; i < 4; i++) if (papery(q, i, paper, sides[i], channels, w, h)) sides[i].score *= 0.6;
   const scores = sides.map((s) => s.score);
   const geometric = Math.pow(scores.reduce((p, s) => p * s, 1), 0.25);
   const borders = sides.filter((s) => s.border).length;
-  return (geometric * 0.65 + Math.min(...scores) * 0.35) * (borders > 2 ? 0.5 : 1) * Math.pow(0.7, overrun);
+  return { score: (geometric * 0.65 + Math.min(...scores) * 0.35) * (borders > 2 ? 0.5 : 1) * Math.pow(0.7, overrun), borders };
 }
 
 function otsu(values) {
@@ -399,36 +452,78 @@ function search(channels, w, h, threshold) {
       if (corners.every(Boolean)) candidates.push(ordered(corners));
     }
   }
-  let quad = null, top = 0, confidence = 0;
+  let quad = null, top = 0, confidence = 0, open = 0;
   for (const q of candidates) {
     if (!plausible(q, w, h)) continue;
-    const score = judge(q, channels, g, w, h, limit);
+    const { score, borders } = judge(q, channels, g, w, h, limit);
     // Between equally good outlines, the bigger one is the page (not a box on it).
-    const rank = score * Math.pow(area(q) / (w * h), 0.22);
-    if (rank > top) { top = rank; quad = q; confidence = score; }
+    const rank = score * Math.pow(area(q) / (w * h), 0.3);
+    if (rank > top) { top = rank; quad = q; confidence = score; open = borders; }
   }
-  return { quad, confidence };
+  return { quad, confidence, open };
 }
 
-/** @returns { corners: [TL, TR, BR, BL] as fractions of the image, confidence: 0..1 } */
+/**
+ * Whether the picture came out of a camera. Screenshots, scans and drawings
+ * have runs of exactly equal pixels; a sensor never does.
+ */
+export function photographic({ data, width, height }) {
+  let same = 0, seen = 0;
+  const step = Math.max(1, Math.floor((width * height) / 20000));
+  for (let p = 7; p < width * height - 1; p += step) {
+    const i = p * 4;
+    seen++;
+    if (data[i] === data[i + 4] && data[i + 1] === data[i + 5] && data[i + 2] === data[i + 6]) same++;
+  }
+  return same / seen < 0.42;
+}
+
+/** Share of the area inside `q` (pixels of `small`) that looks like blank paper. */
+function paperShare(small, q) {
+  const { data, width, height } = small;
+  const lights = new Float32Array(2500), colours = new Float32Array(2500);
+  const [tl, tr, br, bl] = q;
+  for (let v = 0, k = 0; v < 50; v++) {
+    for (let u = 0; u < 50; u++, k++) {
+      const s = (u + 0.5) / 50, t = (v + 0.5) / 50;
+      const x = (tl[0] * (1 - s) + tr[0] * s) * (1 - t) + (bl[0] * (1 - s) + br[0] * s) * t;
+      const y = (tl[1] * (1 - s) + tr[1] * s) * (1 - t) + (bl[1] * (1 - s) + br[1] * s) * t;
+      const i = (Math.min(height - 1, Math.max(0, y | 0)) * width + Math.min(width - 1, Math.max(0, x | 0))) * 4;
+      const r = data[i], g = data[i + 1], b = data[i + 2], high = Math.max(r, g, b);
+      lights[k] = (r + g + b) / 3;
+      colours[k] = high ? (high - Math.min(r, g, b)) / high : 0;
+    }
+  }
+  const bright = Float32Array.from(lights).sort()[2250];
+  let paper = 0;
+  for (let k = 0; k < 2500; k++) if (lights[k] > bright * 0.55 && lights[k] > 70 && colours[k] < 0.36) paper++;
+  return paper / 2500;
+}
+
+/**
+ * @returns corners [TL, TR, BR, BL] as fractions of the image; confidence 0..1;
+ * open: sides resting on the picture's own border; paper: share of blank paper
+ * inside the outline; photo: whether it came out of a camera.
+ */
 export function findDocument(image) {
   const small = shrink(image, SIZE);
   const { width: w, height: h } = small;
   const channels = planes(small).map((c) => blur(c, w, h));
-  let { quad, confidence } = search(channels, w, h, (g) => Math.max(9, percentile(g.mag, 0.93)));
+  const about = { photo: photographic(image) };
+  let { quad, confidence, open } = search(channels, w, h, (g) => Math.max(9, percentile(g.mag, 0.93)));
   if (!quad || confidence < 0.5) {
     // Pale paper on a pale table: look again for much fainter edges (the print
     // on the page otherwise sets the bar), and be harder to convince.
     const soft = channels.map((c) => blur(c, w, h));
     const second = search(soft, w, h, (g) => Math.max(2.5, percentile(g.mag, 0.9) * 0.3));
     quad = second.confidence >= 0.8 ? second.quad : null;
-    confidence = second.confidence;
+    ({ confidence, open } = second);
   }
-  if (!quad) return { corners: FULL.map((p) => [...p]), confidence: 0 };
+  if (!quad) return { ...about, corners: FULL.map((p) => [...p]), confidence: 0, open: 4, paper: 0 };
 
   const large = shrink(image, 1400);
   const k = large.width / w;
   const refined = refine(quad.map(([x, y]) => [x * k, y * k]), large);
   const clamp = (v) => Math.max(0, Math.min(1, v));
-  return { corners: refined.map(([x, y]) => [clamp(x / large.width), clamp(y / large.height)]), confidence };
+  return { ...about, corners: refined.map(([x, y]) => [clamp(x / large.width), clamp(y / large.height)]), confidence, open, paper: paperShare(small, quad) };
 }

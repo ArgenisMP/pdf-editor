@@ -9,7 +9,7 @@ import { toast } from "./ui/toast.js";
 import { openSheet, closeSheet, ask } from "./ui/sheet.js";
 import { safeName, pickFiles } from "./ui/files.js";
 import { forgetThumbnails } from "./ui/thumbs.js";
-import { addFiles, openFromDevice, scanWithCamera, addBlankPage, cleanUpPages } from "./tools/open.js";
+import { addFiles, openFromDevice, scanWithCamera, addBlankPage, cleanUpPages, resumeScan } from "./tools/open.js";
 import { saveSheet, splitSheet } from "./tools/save.js";
 import { wordSheet, imageExportSheet, textSheet, tablesSheet, picturesSheet } from "./tools/convert.js";
 import { findSheet, removeWatermarkSheet, watermarkSheet, numbersSheet, compressSheet } from "./tools/document.js";
@@ -499,6 +499,7 @@ async function start() {
     console.warn("Couldn't restore the last document:", e);
   }
   if (model.isEmpty) update();
+  resumeScan(model);
   await takeSharedFiles();
   window.launchQueue?.setConsumer(async (params) => {
     if (params.files?.length) openFresh(await Promise.all(params.files.map((f) => f.getFile())));

@@ -93,7 +93,12 @@ function blankPaper(maps, gw, gh) {
     }
     for (const key of ["light", "red", "blue"]) found[key] /= found.size;
   }
-  const main = regions.reduce((best, x) => (x.size * x.light > best.size * best.light ? x : best));
+  // Paper is pale and nearly colourless (allowing for a warm lamp), and it is
+  // among the brightest things on the sheet. A blue flyer or a black card isn't.
+  const bright = Float32Array.from(light).sort()[Math.floor(n * 0.95)];
+  const pale = (x) => x.red < 1.34 && x.red > 0.74 && x.blue > 0.68 && x.blue < 1.36 && x.light > Math.max(70, bright * 0.55);
+  const main = regions.filter(pale).reduce((best, x) => (!best || x.size * x.light > best.size * best.light ? x : best), null);
+  if (!main || main.size < n * 0.06) return null;
   const sameHue = (x) => Math.abs(x.red - main.red) < 0.07 && Math.abs(x.blue - main.blue) < 0.07;
   for (const x of regions) {
     x.paper = x === main ||
@@ -102,7 +107,9 @@ function blankPaper(maps, gw, gh) {
       // A hard-edged shadow: it comes in from the side of the page and keeps the paper's hue.
       (sameHue(x) && x.edge > 8 && x.size > n * 0.015 && x.light > main.light * 0.3 && x.light < main.light);
   }
-  return Uint8Array.from({ length: n }, (_, p) => (regions[region[p]].paper ? 1 : 0));
+  // Soft transitions can lead into tinted areas; hold every cell to the paper's own tint.
+  return Uint8Array.from({ length: n }, (_, p) =>
+    (regions[region[p]].paper && Math.abs(red[p] - main.red) < 0.085 && Math.abs(blue[p] - main.blue) < 0.085 ? 1 : 0));
 }
 
 /** Carries the light measured on blank paper smoothly across everything else. */
@@ -150,6 +157,7 @@ function paper(image) {
   // Close over thick print and rules before looking for edges.
   const maps = cellColours(image, cell, gw, gh).map((g) => filter2d(filter2d(g, gw, gh, 2, highest), gw, gh, 2, lowest));
   const known = blankPaper(maps, gw, gh);
+  if (!known) return null;
   // Cells touching print are half print; don't measure light from them.
   const sure = known.slice();
   for (let y = 0, p = 0; y < gh; y++) for (let x = 0; x < gw; x++, p++) {
@@ -159,10 +167,31 @@ function paper(image) {
   return { maps: maps.map((m) => filter2d(m, gw, gh, 1, average)), gw, gh, cell };
 }
 
+/**
+ * For pictures with no blank paper to judge the light by: the whole image as a
+ * fraction of one overall white, so nothing changes colour.
+ */
+function plain(image) {
+  const { data, width, height } = image;
+  const bins = new Uint32Array(256);
+  let n = 0;
+  for (let i = 0; i < data.length; i += 4 * 11, n++) bins[Math.max(data[i], data[i + 1], data[i + 2])]++;
+  let left = n * 0.01, white = 255;
+  while (white > 160 && (left -= bins[white]) > 0) white--;
+  const out = [0, 1, 2].map(() => new Float32Array(width * height));
+  for (let p = 0, i = 0; p < width * height; p++, i += 4) for (let c = 0; c < 3; c++) out[c][p] = data[i + c] / white;
+  return out;
+}
+
 /** Every pixel as a fraction of the paper behind it: 1 is blank paper. */
 function flatten(image) {
   const { data, width, height } = image;
-  const { maps, gw, gh, cell } = paper(image);
+  const light = paper(image);
+  if (!light) return null;
+  const { maps, gw, gh, cell } = light;
+  // Never brighten anything by much more than the paper itself needed.
+  const level = Float32Array.from(maps[1]).sort()[Math.floor(maps[1].length * 0.9)];
+  const floor = Math.max(24, level * 0.4);
   const out = [0, 1, 2].map(() => new Float32Array(width * height));
   const xs = new Int32Array(width), xf = new Float32Array(width);
   for (let x = 0; x < width; x++) {
@@ -179,7 +208,7 @@ function flatten(image) {
         const x0 = xs[x], x1 = Math.min(gw - 1, x0 + 1), fx = xf[x];
         const top = m[y0 * gw + x0] * (1 - fx) + m[y0 * gw + x1] * fx;
         const bottom = m[y1 * gw + x0] * (1 - fx) + m[y1 * gw + x1] * fx;
-        to[p] = data[i] / Math.max(24, top * (1 - fy) + bottom * fy);
+        to[p] = data[i] / Math.max(floor, top * (1 - fy) + bottom * fy);
       }
     }
   }
@@ -196,7 +225,7 @@ function inkLevel(r, g, b) {
   return Math.min(0.42, i / 100);
 }
 
-const WHITE = 0.93;
+const WHITE = 0.95;
 
 /** Sharpens the edges of the print, which perspective and focus soften. */
 function sharpen(channel, w, h, amount) {
@@ -209,9 +238,28 @@ function sharpen(channel, w, h, amount) {
   for (let y = 1; y < h - 1; y++) for (let x = 1, p = y * w + 1; x < w - 1; x++, p++) channel[p] += (channel[p] - soft[p]) * amount;
 }
 
+/** A careful improvement for anything that isn't ink on pale paper. */
+function gentle(image, gray) {
+  const { width, height } = image;
+  const [r, g, b] = plain(image);
+  const light = new Float32Array(width * height);
+  for (let p = 0; p < light.length; p++) light[p] = luminance(r[p], g[p], b[p]);
+  const sharp = light.slice();
+  sharpen(sharp, width, height, 0.5);
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (let p = 0, i = 0; p < light.length; p++, i += 4) {
+    const lift = sharp[p] - light[p];
+    for (let c = 0; c < 3; c++) out[i + c] = 255 * (gray ? sharp[p] : (c === 0 ? r : c === 1 ? g : b)[p] + lift);
+    out[i + 3] = 255;
+  }
+  return { data: out, width, height, kept: "colours" };
+}
+
 function colour(image, gray) {
   const { width, height } = image;
-  const [r, g, b] = flatten(image);
+  const flat = flatten(image);
+  if (!flat) return gentle(image, gray);
+  const [r, g, b] = flat;
   const black = inkLevel(r, g, b);
   const span = WHITE - black;
   const light = new Float32Array(width * height);
@@ -221,7 +269,7 @@ function colour(image, gray) {
   const out = new Uint8ClampedArray(width * height * 4);
   // A gentle curve darkens thin strokes without clogging the letters.
   const curve = new Float32Array(1025);
-  for (let i = 0; i <= 1024; i++) curve[i] = Math.pow(i / 1024, 1.25) * 255;
+  for (let i = 0; i <= 1024; i++) curve[i] = Math.pow(i / 1024, 1.55) * 255;
   const tone = (v) => curve[v <= 0 ? 0 : v >= 1 ? 1024 : (v * 1024) | 0];
   for (let p = 0, i = 0; p < light.length; p++, i += 4) {
     const lift = sharp[p] - light[p];
@@ -243,7 +291,7 @@ function colour(image, gray) {
 /** Black ink on white, judged against each neighbourhood (Sauvola). */
 function blackAndWhite(image) {
   const { width, height } = image;
-  const [r, g, b] = flatten(image);
+  const [r, g, b] = flatten(image) || plain(image);
   const light = new Float32Array(width * height);
   for (let p = 0; p < light.length; p++) light[p] = Math.min(1.05, luminance(r[p], g[p], b[p]));
   const black = inkLevel(r, g, b);

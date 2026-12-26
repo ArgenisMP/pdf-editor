@@ -50,6 +50,7 @@ export function createScanEngine() {
   async function load(page) {
     const canvas = await decode(page.file);
     const { data, width, height } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+    canvas.width = 0; // iPhones cap the memory all canvases may use together
     await send({ type: "load", key: page.key, image: { data, width, height } }, [data.buffer]);
   }
 

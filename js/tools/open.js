@@ -7,6 +7,7 @@ import { withOverlay } from "../ui/busy.js";
 import { pickFiles, isPdf, isImage, baseName } from "../ui/files.js";
 import { openScanner } from "../scan/scanner.js";
 import { makeSearchable } from "../core/ocr.js";
+import { loadScan } from "../core/store.js";
 
 const { PDFDocument } = PDFLib;
 
@@ -96,21 +97,35 @@ export async function addFiles(model, files, { at = model.pages.length, scanned 
     }, "Couldn't add that");
   }
   if (!images.length) return added;
+  await scanInto(model, { files: images, camera: scanned }, { at: at + added.length, title, added });
+  return added;
+}
+
+/** Runs the scanner and puts what comes out into the document. */
+async function scanInto(model, request, { at = model.pages.length, title, added = [] }) {
   try {
-    const scan = await openScanner({ files: images, camera: scanned });
-    if (scan) {
-      await withOverlay("Adding pages…", async () => {
-        if (model.isEmpty) model.title = title();
-        const uids = await model.insert(scan.bytes, "scan", at + added.length);
-        added.push(...uids);
-        if (scanned) offerSearchable(model, uids, scan.count);
-      }, "Couldn't add the scan");
-    }
+    const scan = await openScanner(request);
+    if (!scan) return;
+    await withOverlay("Adding pages…", async () => {
+      if (model.isEmpty) model.title = title();
+      const uids = await model.insert(scan.bytes, "scan", Math.min(at, model.pages.length));
+      added.push(...uids);
+      if (scan.plain) toast(`Added ${scan.count > 1 ? "your pictures as they are" : "the picture as it is"}. Is it a document?`, { action: "Scan it", duration: 8000, onAction: () => cleanUpPages(model, uids.filter((id) => model.page(id))) });
+      else if (request.camera || request.resume) offerSearchable(model, uids, scan.count);
+    }, "Couldn't add the scan");
   } catch (e) {
     console.error(e);
     toast(`Couldn't open the scanner: ${e.message}`, { type: "error" });
   }
-  return added;
+}
+
+/** Reopens a scan that was cut short, for instance by the phone closing the app. */
+export async function resumeScan(model) {
+  const saved = await loadScan().catch(() => null);
+  if (!saved) return false;
+  toast("Your unfinished scan is back.");
+  await scanInto(model, { resume: saved }, { title: () => `Scan ${new Date().toISOString().slice(0, 10)}` });
+  return true;
 }
 
 /** Runs pages already in the document back through the scanner. */

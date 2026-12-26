@@ -12,6 +12,8 @@ import { createScanEngine, decode } from "./engine.js";
 import { MODES } from "./enhance.js";
 import { FULL, ordered } from "./detect.js";
 import { scanDocument, toCanvas } from "./pdf.js";
+import { decide } from "./policy.js";
+import { saveScanPhoto, saveScanState, clearScan } from "../core/store.js";
 
 const PREVIEW = 1400;
 const FINAL = 3000;
@@ -30,18 +32,37 @@ const convex = (q) => q.every((b, i) => {
  * @param files pictures to start with
  * @param camera whether they were just photographed (so we expect paper in them)
  * @param replace cleaning up existing pages: no adding or retaking
- * @returns a promise of { bytes, count }, or null if abandoned
+ * @param resume an unfinished scan saved earlier
+ * @returns a promise of { bytes, count, plain } or null if abandoned. `plain`
+ * means none of the pictures was a document, so they were taken as they are.
  */
-export function openScanner({ files, camera = false, replace = false }) {
+export async function openScanner({ files = [], camera = false, replace = false, resume = null }) {
+  const engine = createScanEngine();
+  const from = replace ? "page" : camera ? "camera" : "file";
+  // Pictures from the gallery are only brought here if one of them needs it.
+  const looked = new Map();
+  if (from === "file" && !resume) {
+    const plain = await withOverlay("Looking at your pictures…", async () => {
+      for (const [i, file] of files.entries()) {
+        const probe = { key: `probe${i}`, file };
+        looked.set(file, await engine.detect(probe));
+      }
+      const documents = [...looked.values()].some((found) => { const d = decide(found, "file"); return d.crop || d.clean; });
+      return documents ? false : { bytes: await scanDocument(files.map((file) => ({ file }))), count: files.length, plain: true };
+    }, "Couldn't read that picture");
+    if (plain !== false) {
+      engine.dispose();
+      return plain || null;
+    }
+  }
   return new Promise((resolve) => {
-    const engine = createScanEngine();
     const pages = [];
     let at = 0;
     let cropping = null; // corners being edited
     let allPages = false;
     let finished = false;
     let closeLayer = null;
-    let serial = 0;
+    let serial = Date.now();
 
     // ---------------- layout ----------------
 
@@ -61,7 +82,10 @@ export function openScanner({ files, camera = false, replace = false }) {
     const crop = h("div.scan-crop", { hidden: true }, frame, loupe);
     const spinner = h("div.scan-spinner", { hidden: true }, h("span.spinner"));
     const hint = h("div.viewer-hint");
-    const stage = h("div.scan-stage", {}, result, crop, spinner, hint);
+    const noticeText = h("span");
+    const noticeButton = h("button", { onclick: () => toggleCrop() });
+    const notice = h("div.scan-notice", { hidden: true }, noticeText, noticeButton);
+    const stage = h("div.scan-stage", {}, result, crop, spinner, hint, notice);
 
     const chips = h("div.scan-modes", {}, MODES.map(([mode, label]) => h("button.chip", { "data-mode": mode, onclick: () => setMode(mode) }, label)));
     const everyPage = h("button.chip.quiet", { onclick: () => { allPages = !allPages; if (allPages) setMode(pages[at].mode); refresh(); } }, "All pages");
@@ -114,20 +138,23 @@ export function openScanner({ files, camera = false, replace = false }) {
       }
     }
 
-    async function prepare(page, fromCamera) {
+    async function prepare(page) {
       try {
-        const found = await engine.detect(page);
+        const found = looked.get(page.file) || (await engine.detect(page));
         if (finished || !pages.includes(page)) return;
+        const choice = decide(found, page.from);
         page.found = found.confidence > 0;
-        page.corners = found.corners;
-        // A picture with no sheet in it was probably meant to stay a picture.
-        page.mode = page.found || fromCamera ? preferred() : "photo";
+        page.corners = choice.crop ? found.corners : FULL.map((p) => [...p]);
+        page.outline = page.found ? found.corners : null;
+        page.note = choice.crop ? "cropped" : choice.offer ? "offer" : "";
+        page.mode = choice.clean ? preferred() : "photo";
         page.ready = true;
+        persist();
         await renderPreview(page);
         refresh();
-        if (!page.found && fromCamera && pages[at] === page) {
+        if (choice.check && pages[at] === page) {
           await startCrop();
-          say("Drag the corners to the edges of the page");
+          say(page.found ? "Check the corners" : "Drag the corners to the edges of the page");
         }
       } catch (e) {
         console.error(e);
@@ -136,13 +163,53 @@ export function openScanner({ files, camera = false, replace = false }) {
       }
     }
 
-    async function add(list, fromCamera) {
-      const fresh = list.map((file) => ({ key: `scan${++serial}`, file, corners: FULL.map((p) => [...p]), mode: "photo", rotation: 0, preview: null, version: 0, ready: false }));
+    const blank = (file, source) => ({ key: `scan${++serial}`, file, from: source, corners: FULL.map((p) => [...p]), mode: "photo", rotation: 0, preview: null, version: 0, ready: false, note: "" });
+
+    async function add(list, source) {
+      const fresh = list.map((file) => blank(file, source));
       if (!fresh.length) return;
       const first = pages.length;
       pages.push(...fresh);
+      for (const page of fresh) keepPhoto(page);
       go(first);
-      for (const page of fresh) if (pages.includes(page)) await prepare(page, fromCamera);
+      for (const page of fresh) if (pages.includes(page)) await prepare(page);
+    }
+
+    // ---------------- surviving a closed app ----------------
+
+    // Phones often close an app while its camera is open, so the scan is kept
+    // on the device until it's saved or thrown away.
+    const keepPhoto = (page) => { if (!replace) saveScanPhoto(page.key, page.file).catch((e) => console.warn("Couldn't keep the photo:", e)); };
+    let saving = 0;
+    function persist() {
+      if (replace || finished) return;
+      clearTimeout(saving);
+      saving = setTimeout(() => {
+        const kept = pages.map(({ key, from: source, corners, outline, mode, rotation, note, found, ready }) => ({ key, from: source, corners, outline, mode, rotation, note, found, ready }));
+        saveScanState({ pages: kept, at }).catch((e) => console.warn("Couldn't keep the scan:", e));
+      }, 150);
+    }
+
+    async function restore(saved) {
+      for (const p of saved.pages) pages.push({ ...p, preview: null, version: 0 });
+      go(saved.at || 0);
+      for (const page of [...pages]) {
+        if (!page.ready) await prepare(page);
+        else await renderPreview(page);
+        refresh();
+      }
+    }
+
+    function toggleCrop() {
+      const page = pages[at];
+      if (!page?.outline) return;
+      const showAll = !whole(page.corners);
+      page.corners = showAll ? FULL.map((p) => [...p]) : page.outline.map((p) => [...p]);
+      page.note = showAll ? "offer" : "cropped";
+      if (!showAll && page.mode === "photo") page.mode = preferred();
+      persist();
+      renderPreview(page);
+      refresh();
     }
 
     function go(index, direction = 0) {
@@ -168,6 +235,9 @@ export function openScanner({ files, camera = false, replace = false }) {
       const page = pages[at];
       if (!page) return;
       title.textContent = pages.length > 1 ? `Page ${at + 1} of ${pages.length}` : "Scan";
+      notice.hidden = !page.note || !page.ready;
+      noticeText.textContent = page.note === "cropped" ? "Cropped to the page" : "Page edges found";
+      noticeButton.textContent = page.note === "cropped" ? "Show whole photo" : "Crop to page";
       saveButton.textContent = replace ? "Apply" : pages.length > 1 ? `Save ${pages.length} pages` : "Save";
       saveButton.disabled = !pages.every((p) => p.ready);
       chips.querySelectorAll("[data-mode]").forEach((c) => c.classList.toggle("on", c.dataset.mode === page.mode));
@@ -192,8 +262,8 @@ export function openScanner({ files, camera = false, replace = false }) {
         return tile;
       });
       strip.replaceChildren(...tiles, ...(replace ? [] : [
-        h("button.scan-thumb.more", { "aria-label": "Photograph another page", onclick: () => more("environment") }, h("span", { html: icon("camera") })),
-        h("button.scan-thumb.more", { "aria-label": "Add from your pictures", onclick: () => more() }, h("span", { html: icon("image") })),
+        h("button.scan-thumb.more", { "aria-label": "Photograph another page", onclick: () => more("environment") }, h("span", { html: icon("camera") }), h("small", {}, "Add page")),
+        h("button.scan-thumb.more", { "aria-label": "Add from your pictures", onclick: () => more() }, h("span", { html: icon("image") }), h("small", {}, "Gallery")),
       ]));
       strip.hidden = replace && pages.length < 2;
       strip.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -201,7 +271,7 @@ export function openScanner({ files, camera = false, replace = false }) {
 
     async function more(capture) {
       const list = await pickFiles({ accept: "image/*", capture, multiple: !capture });
-      if (list.length) add(list, !!capture);
+      if (list.length) add(list, capture ? "camera" : "file");
     }
 
     function setMode(mode) {
@@ -212,6 +282,7 @@ export function openScanner({ files, camera = false, replace = false }) {
         renderPreview(page);
       }
       if (mode !== "photo") try { localStorage.setItem(MODE_KEY, mode); } catch { /* private browsing */ }
+      persist();
       refresh();
     }
 
@@ -219,6 +290,7 @@ export function openScanner({ files, camera = false, replace = false }) {
       const page = pages[at];
       if (!page.preview) return;
       page.rotation = (page.rotation + 90) % 360;
+      persist();
       // Mid-way through another change: process it afresh with both.
       if (page.pending) return renderPreview(page);
       // Turn the picture already on screen; no need to process it again.
@@ -237,10 +309,11 @@ export function openScanner({ files, camera = false, replace = false }) {
       const page = pages[at];
       const [file] = await pickFiles({ accept: "image/*", capture: "environment" });
       if (!file) return;
-      const fresh = { ...page, key: `scan${++serial}`, file, url: null, preview: null, rotation: 0, ready: false, version: 0 };
+      const fresh = blank(file, "camera");
       pages[pages.indexOf(page)] = fresh;
+      keepPhoto(fresh);
       go(at);
-      prepare(fresh, true);
+      prepare(fresh);
     }
 
     function remove(page = pages[at]) {
@@ -249,6 +322,7 @@ export function openScanner({ files, camera = false, replace = false }) {
       if (page.url) URL.revokeObjectURL(page.url);
       pages.splice(i, 1);
       if (!pages.length) return finish(null);
+      persist();
       go(Math.min(at, pages.length - 1));
     }
 
@@ -268,13 +342,13 @@ export function openScanner({ files, camera = false, replace = false }) {
       photo.width = Math.round(full.width * k);
       photo.height = Math.round(full.height * k);
       photo.getContext("2d").drawImage(full, 0, 0, photo.width, photo.height);
+      full.width = 0;
       photoHolder.replaceChildren(photo);
       cropping = page.corners.map((p) => [...p]);
-      result.hidden = review.hidden = true;
+      result.hidden = review.hidden = notice.hidden = true;
       crop.hidden = cropBar.hidden = false;
       fitFrame();
-      // With nothing found, start a little inside the picture so the handles can be grabbed.
-      if (whole(cropping) && !page.found) cropping = [[0.08, 0.08], [0.92, 0.08], [0.92, 0.92], [0.08, 0.92]];
+      // With nothing found the whole picture stays selected: nothing is lost by accepting it.
       drawOutline();
       if (!reducedMotion()) frame.animate([{ opacity: 0, transform: "scale(.96)" }, { opacity: 1, transform: "none" }], { duration: 200, easing: "ease-out" });
     }
@@ -359,15 +433,19 @@ export function openScanner({ files, camera = false, replace = false }) {
       const page = pages[at];
       const corners = cropping;
       cropping = null;
+      if (photo) photo.width = 0;
       photo = null;
       photoHolder.replaceChildren();
       result.hidden = review.hidden = false;
       crop.hidden = cropBar.hidden = true;
+      refresh();
       if (!apply || !convex(corners)) return;
       // Handles may have been dragged past each other: put them back in order.
       page.corners = ordered(corners);
       page.found = true;
+      page.note = "";
       if (page.mode === "photo" && !whole(page.corners)) page.mode = preferred();
+      persist();
       renderPreview(page);
       refresh();
     }
@@ -387,13 +465,18 @@ export function openScanner({ files, camera = false, replace = false }) {
     // ---------------- finishing ----------------
 
     async function save() {
-      if (cropping || !pages.every((p) => p.ready)) return;
+      // Saving from the corner screen means "use these corners, and save".
+      if (cropping) {
+        if (!convex(cropping)) return;
+        endCrop(true);
+      }
+      if (!pages.every((p) => p.ready)) return;
       const bytes = await withOverlay("Finishing your scan…", async (label) => scanDocument((async function* () {
         for (let i = 0; i < pages.length; i++) {
           const page = pages[i];
           if (pages.length > 1) label(`Finishing page ${i + 1} of ${pages.length}…`);
-          // An untouched PNG goes in exactly as it is.
-          if (page.mode === "photo" && !page.rotation && whole(page.corners) && page.file.type === "image/png") yield { file: page.file };
+          // An untouched picture goes in exactly as it is.
+          if (page.mode === "photo" && !page.rotation && whole(page.corners)) yield { file: page.file };
           else {
             const out = await engine.render(page, { mode: page.mode, maxSide: FINAL });
             yield { image: out, bilevel: out.bilevel, paper: out.paper };
@@ -408,6 +491,8 @@ export function openScanner({ files, camera = false, replace = false }) {
       finished = true;
       closeLayer?.();
       engine.dispose();
+      clearTimeout(saving);
+      if (!replace) clearScan().catch(() => {});
       for (const page of pages) if (page.url) URL.revokeObjectURL(page.url);
       removeEventListener("resize", fitFrame);
       document.body.classList.remove("scanning");
@@ -439,6 +524,7 @@ export function openScanner({ files, camera = false, replace = false }) {
     hold();
     addEventListener("resize", fitFrame);
     requestAnimationFrame(() => root.classList.add("visible"));
-    add(files, camera);
+    if (resume) restore(resume);
+    else add(files, from);
   });
 }
