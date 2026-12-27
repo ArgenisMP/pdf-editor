@@ -24,6 +24,25 @@ Documents are kept on the device under **Recent** (up to 8), so closing the app,
 or opening or sharing another file, doesn't lose or mix up your work. Delete them
 there, especially on a shared phone.
 
+## Android app
+
+`android/` wraps these same screens in a native app: the phone's document
+scanner (Google ML Kit), saving to **Downloads/Folio**, the system share sheet,
+and "Open with Folio" for PDFs and pictures. Everything is inside the APK.
+
+Google's scanner library adds the internet permission and may send Google
+usage statistics; your documents stay on the phone.
+
+To build it you need the Android SDK (platform 35) and a signing key of your own:
+
+```sh
+cd android
+# keystore.properties: storeFile, storePassword, keyAlias, keyPassword
+gradle assembleRelease    # app/build/outputs/apk/release/app-release.apk
+```
+
+Updates only install over the app if they're signed with the same key.
+
 ## Worth knowing
 
 - **Scanning** works best with the whole page in the frame on a surface that
@@ -65,6 +84,7 @@ js/core/    PDF work: document model, export, text editing, OCR, converters
 js/ui/      page grid, sheets, toasts, icons
 js/viewer/  the full-screen page editor and signatures
 js/scan/    the scanner: page detection, straightening, clean-up (in a worker)
+android/    the Android app shell
 js/tools/   the tool panels
 js/app.js   wires it together
 vendor/     pdf.js (compatibility build), pdf-lib, fontkit, Tesseract.js, docx

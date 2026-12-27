@@ -25,7 +25,7 @@ export function deliver(make, { name, type, shareLabel = "Share", downloadLabel 
         toast("Ready to share.", { action: "Share", onAction: () => share(bytes, filename, mime) });
       }
     } else {
-      download(bytes, filename, mime);
+      if ((await download(bytes, filename, mime)) === false) return;
       toast(`Saved ${filename} (${formatSize(bytes.length ?? bytes.size)}).`, { type: "success" });
     }
   }, progressLabel);

@@ -1,7 +1,7 @@
 // Offline support. The app shell is cached on install; the large extras (OCR,
 // Word export, fonts) are cached the first time they're used.
 // Bump CACHE_NAME whenever any cached file changes.
-const CACHE_NAME = "folio-v8";
+const CACHE_NAME = "folio-v9";
 const SHARE_CACHE = "folio-shared";
 
 const PRECACHE = [
@@ -14,7 +14,7 @@ const PRECACHE = [
   "js/scan/detect.js", "js/scan/engine.js", "js/scan/enhance.js", "js/scan/pdf.js", "js/scan/pixels.js", "js/scan/policy.js",
   "js/scan/scanner.js", "js/scan/warp.js", "js/scan/worker.js",
   "js/tools/convert.js", "js/tools/document.js", "js/tools/open.js", "js/tools/save.js",
-  "js/ui/busy.js", "js/ui/dom.js", "js/ui/files.js", "js/ui/grid.js", "js/ui/icons.js", "js/ui/layers.js",
+  "js/ui/busy.js", "js/ui/dom.js", "js/ui/files.js", "js/ui/grid.js", "js/ui/icons.js", "js/ui/layers.js", "js/ui/native.js",
   "js/ui/sheet.js", "js/ui/thumbs.js", "js/ui/toast.js",
   "js/viewer/bake.js", "js/viewer/sheets.js", "js/viewer/signature.js", "js/viewer/textedit.js", "js/viewer/viewer.js",
   "vendor/pdfjs/pdf.min.mjs", "vendor/pdfjs/pdf.worker.min.mjs",

@@ -6,6 +6,8 @@ import { toast } from "../ui/toast.js";
 import { withOverlay } from "../ui/busy.js";
 import { pickFiles, isPdf, isImage, baseName } from "../ui/files.js";
 import { openScanner } from "../scan/scanner.js";
+import { scanDocument } from "../scan/pdf.js";
+import { native, nativeScan } from "../ui/native.js";
 import { makeSearchable } from "../core/ocr.js";
 import { loadScan } from "../core/store.js";
 
@@ -160,7 +162,21 @@ export async function openFromDevice(model, options) {
   return files.length ? addFiles(model, files, options) : [];
 }
 
+/** Pages from the phone's own scanner are already cropped and cleaned: take them as they are. */
+async function addScanned(model, files, { at = model.pages.length } = {}) {
+  await withOverlay("Adding pages…", async () => {
+    const bytes = await scanDocument(files.map((file) => ({ file })));
+    if (model.isEmpty) model.title = `Scan ${new Date().toISOString().slice(0, 10)}`;
+    offerSearchable(model, await model.insert(bytes, "scan", Math.min(at, model.pages.length)), files.length);
+  }, "Couldn't add the scan");
+}
+
 export async function scanWithCamera(model, options = {}) {
+  if (native) {
+    const pages = await nativeScan();
+    if (pages) return pages.length ? addScanned(model, pages, options) : undefined;
+    // No scanner on this phone: use the built-in one.
+  }
   const files = await pickFiles({ accept: "image/*", capture: "environment" });
   return files.length ? addFiles(model, files, { ...options, scanned: true }) : [];
 }

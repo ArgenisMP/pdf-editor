@@ -1,4 +1,6 @@
 import { h } from "./dom.js";
+import { native, nativeSave, nativeShare } from "./native.js";
+import { toast } from "./toast.js";
 
 /** Opens the system file picker; resolves with the chosen files (empty if cancelled). */
 export function pickFiles({ accept, multiple = false, capture } = {}) {
@@ -16,6 +18,9 @@ export const isPdf = (file) => file.type === "application/pdf" || /\.pdf$/i.test
 export const isImage = (file) => file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|heic)$/i.test(file.name);
 
 export function download(bytes, name, type) {
+  if (native) {
+    return nativeSave(bytes, name, type).then(() => true, (e) => { toast(e.message, { type: "error" }); return false; });
+  }
   const url = URL.createObjectURL(bytes instanceof Blob ? bytes : new Blob([bytes], { type }));
   h("a", { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
@@ -24,11 +29,16 @@ export function download(bytes, name, type) {
 const asFile = (bytes, name, type) => new File([bytes], name, { type });
 
 export function canShare(name = "a.pdf", type = "application/pdf") {
+  if (native) return true;
   try { return !!navigator.canShare?.({ files: [asFile(new Uint8Array(1), name, type)] }); } catch { return false; }
 }
 
 /** Uses the phone's share menu; falls back to downloading. */
 export async function share(bytes, name, type) {
+  if (native) {
+    await nativeShare(bytes, name, type);
+    return "shared";
+  }
   const file = asFile(bytes, name, type);
   try {
     await navigator.share({ files: [file], title: name });

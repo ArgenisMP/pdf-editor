@@ -9,6 +9,7 @@ import { toast } from "./ui/toast.js";
 import { openSheet, closeSheet, ask } from "./ui/sheet.js";
 import { safeName, pickFiles } from "./ui/files.js";
 import { forgetThumbnails } from "./ui/thumbs.js";
+import { native, takeIncoming, listen } from "./ui/native.js";
 import { addFiles, openFromDevice, scanWithCamera, addBlankPage, cleanUpPages, resumeScan } from "./tools/open.js";
 import { saveSheet, splitSheet } from "./tools/save.js";
 import { wordSheet, imageExportSheet, textSheet, tablesSheet, picturesSheet } from "./tools/convert.js";
@@ -416,6 +417,7 @@ function darkNow() {
 }
 function toggleTheme() {
   const next = darkNow() ? "light" : "dark";
+  native?.setDark(next === "dark");
   const apply = () => {
     document.documentElement.dataset.theme = next;
     localStorage.setItem("folio.theme", next);
@@ -440,7 +442,8 @@ async function install() {
 $("#installBig").onclick = install;
 
 function registerServiceWorker() {
-  if (!("serviceWorker" in navigator)) return;
+  // The Android app already has every file inside it.
+  if (native || !("serviceWorker" in navigator)) return;
   const sw = navigator.serviceWorker;
   let reloadWanted = false;
   sw.addEventListener("controllerchange", () => { if (reloadWanted) location.reload(); });
@@ -501,6 +504,12 @@ async function start() {
   if (model.isEmpty) update();
   resumeScan(model);
   await takeSharedFiles();
+  if (native) {
+    listen({ incoming: (files) => files.length && openFresh(files) });
+    const files = await takeIncoming();
+    if (files.length) await openFresh(files);
+    native.setDark(darkNow());
+  }
   window.launchQueue?.setConsumer(async (params) => {
     if (params.files?.length) openFresh(await Promise.all(params.files.map((f) => f.getFile())));
   });
