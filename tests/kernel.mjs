@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createKernel } from "../js/scan/kernel.js";
 import { loadRust } from "../js/scan/rust.js";
+import { straighten } from "../js/scan/warp.js";
 import { photo } from "./fixtures.mjs";
 
 const quiet = async (work) => {
@@ -43,7 +44,7 @@ test("twenty pages in a row: memory stops growing after the second", async () =>
   let second = 0;
   for (let page = 1; page <= 20; page++) {
     const found = rust.findDocument(image);
-    rust.enhance(rust.straighten(image, found.corners, 3000), page % 2 ? "auto" : "bw", true);
+    rust.enhance(straighten(image, found.corners, 3000), page % 2 ? "auto" : "bw", true);
     if (page === 2) second = rust.memory.buffer.byteLength;
   }
   assert.equal(rust.memory.buffer.byteLength, second);

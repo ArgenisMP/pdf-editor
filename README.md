@@ -73,7 +73,9 @@ Updates only install over the app if they're signed with the same key.
 
 ## For developers
 
-Plain HTML, CSS and ES modules. No build step. Serve the folder and open it:
+Plain HTML, CSS and ES modules, plus one small WebAssembly file built from Rust.
+The built file is committed, so running the app needs no build step. Serve the
+folder and open it:
 
 ```sh
 python3 -m http.server 8000
@@ -85,10 +87,32 @@ js/ui/      page grid, sheets, toasts, icons
 js/viewer/  the full-screen page editor and signatures
 js/scan/    the scanner: page detection, straightening, clean-up (in a worker)
 android/    the Android app shell
+rust/       page finding and clean-up in Rust (built into js/scan/folio_scan.wasm)
+tests/      Rust against JavaScript, and scanning in a browser
 js/tools/   the tool panels
 js/app.js   wires it together
 vendor/     pdf.js (compatibility build), pdf-lib, fontkit, Tesseract.js, docx
 sw.js       offline support — bump CACHE_NAME when any cached file changes
 ```
+
+### The Rust part
+
+Page finding and clean-up run in Rust when the browser can, and in the
+JavaScript in `js/scan/` when it can't (no SIMD, the file didn't load, or it ran
+out of memory). **Both versions have to be changed together**; the comparison
+test fails if they drift apart. Straightening is JavaScript only: Rust made it
+no faster.
+
+```sh
+rustup target add wasm32-unknown-unknown   # once
+rust/build.sh                              # rebuilds js/scan/folio_scan.wasm
+node --test tests/parity.mjs tests/kernel.mjs
+node tests/browser.js                      # needs Playwright and Chromium
+node tests/bench.mjs                       # timings
+```
+
+`FOLIO_PHOTOS=<folder>` adds real photographs to the comparison (pairs of
+`name.rgba` and `name.size` holding "width height"). Bump `CACHE_NAME` in
+`sw.js` after rebuilding.
 
 `legacy-java-backend/` is the first, server-based version, kept for reference.

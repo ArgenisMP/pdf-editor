@@ -1,11 +1,10 @@
-//! The scanner's image work, compiled to WebAssembly. Each function mirrors one
-//! in js/scan and must give the same result (see tests/parity.mjs); js/scan/rust.js
+//! The scanner's page finding and clean-up, compiled to WebAssembly. Each mirrors
+//! one in js/scan and must give the same result (see tests/parity.mjs); js/scan/rust.js
 //! is the other side of this boundary.
 
 mod detect;
 mod enhance;
 mod pixels;
-mod warp;
 
 /// RGBA, row by row.
 pub struct Image {
@@ -24,10 +23,17 @@ pub fn byte(x: f64) -> u8 {
     x.clamp(0.0, 255.0).round_ties_even() as u8
 }
 
-/// Room for the caller to put a picture in.
+/// Room for the caller to put a picture in. It isn't zeroed first (that's tens
+/// of megabytes of wasted work): the caller fills all of it before using it.
 #[no_mangle]
 pub extern "C" fn alloc(len: usize) -> *mut u8 {
-    Box::into_raw(vec![0u8; len].into_boxed_slice()) as *mut u8
+    let Ok(layout) = std::alloc::Layout::array::<u8>(len.max(1)) else { std::process::abort() };
+    // SAFETY: the size isn't zero.
+    let ptr = unsafe { std::alloc::alloc(layout) };
+    if ptr.is_null() {
+        std::alloc::handle_alloc_error(layout);
+    }
+    ptr
 }
 
 /// # Safety
@@ -59,40 +65,10 @@ fn hand_over(image: Image, flags: u32) -> *const u32 {
     }
 }
 
-/// # Safety
-/// `ptr` must be an `alloc` of `width * height * 4` bytes; it is consumed.
-#[no_mangle]
-pub unsafe extern "C" fn shrink(ptr: *mut u8, width: usize, height: usize, max_side: usize) -> *const u32 {
-    hand_over(pixels::shrink(&take(ptr, width, height), max_side), 0)
-}
-
-/// # Safety
-/// As `shrink`.
-#[no_mangle]
-pub unsafe extern "C" fn turn(ptr: *mut u8, width: usize, height: usize, degrees: i32) -> *const u32 {
-    hand_over(pixels::turn(&take(ptr, width, height), degrees), 0)
-}
-
-/// Corners are TL, TR, BR, BL as fractions of the picture. Flags: the paper's
-/// shape (0 none, 1 A4, 2 Letter).
-///
-/// # Safety
-/// As `shrink`.
-#[no_mangle]
-pub unsafe extern "C" fn straighten(
-    ptr: *mut u8, width: usize, height: usize,
-    x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64,
-    max_side: usize,
-) -> *const u32 {
-    let corners = [[x0, y0], [x1, y1], [x2, y2], [x3, y3]];
-    let (flat, paper) = warp::straighten(&take(ptr, width, height), corners, max_side);
-    hand_over(flat, paper as u32)
-}
-
 /// Mode: 0 colour, 1 gray, 2 black and white. Flags: 1 bilevel, 2 colours kept.
 ///
 /// # Safety
-/// As `shrink`.
+/// `ptr` must be an `alloc` of `width * height * 4` bytes; it is consumed.
 #[no_mangle]
 pub unsafe extern "C" fn enhance(ptr: *mut u8, width: usize, height: usize, mode: u32, cropped: u32) -> *const u32 {
     let mode = match mode {
@@ -110,7 +86,7 @@ static mut FOUND: [f64; 12] = [0.0; 12];
 /// share of paper, and whether it is a camera photo.
 ///
 /// # Safety
-/// As `shrink`.
+/// As `enhance`.
 #[no_mangle]
 pub unsafe extern "C" fn find_document(ptr: *mut u8, width: usize, height: usize) -> *const f64 {
     let found = detect::find_document(&take(ptr, width, height));

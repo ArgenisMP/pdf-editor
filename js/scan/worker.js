@@ -8,7 +8,7 @@ import { loadRust } from "./rust.js";
 
 const kernel = createKernel({
   load: () => loadRust(new URL("./folio_scan.wasm", import.meta.url)),
-  fallback: { findDocument, straighten, enhance, shrink, turn },
+  fallback: { findDocument, enhance },
 });
 
 const photos = new Map(); // key -> { full, small }
@@ -28,11 +28,11 @@ const jobs = {
     const photo = photos.get(key);
     let source = photo.full;
     // For a preview, reduce first: sampling a huge photo sparsely would shimmer.
-    if (maxSide < 2000) source = photo.small ||= await kernel.run("shrink", photo.full, 2200);
+    if (maxSide < 2000) source = photo.small ||= shrink(photo.full, 2200);
     const cropped = corners.some(([x, y], i) => Math.abs(x - WHOLE[i][0]) > 0.002 || Math.abs(y - WHOLE[i][1]) > 0.002);
-    const flat = await kernel.run("straighten", source, corners, maxSide);
+    const flat = straighten(source, corners, maxSide); // no faster in Rust
     const done = await kernel.run("enhance", flat, mode, cropped);
-    const out = await kernel.run("turn", done, rotation);
+    const out = turn(done, rotation);
     return { data: out.data, width: out.width, height: out.height, bilevel: !!done.bilevel, paper: flat.paper, cropped };
   },
 };

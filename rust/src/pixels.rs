@@ -28,23 +28,3 @@ pub fn shrink(image: &Image, max_side: usize) -> Image {
     }
     Image { data, width, height }
 }
-
-/// Quarter-turns clockwise.
-pub fn turn(image: &Image, degrees: i32) -> Image {
-    let quarter = (degrees / 90).rem_euclid(4);
-    let (w, h) = (image.width, image.height);
-    let (width, height) = if quarter == 1 || quarter == 3 { (h, w) } else { (w, h) };
-    let mut data = vec![0u8; width * height * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let at = match quarter {
-                1 => x * width + (h - 1 - y),
-                2 => (h - 1 - y) * width + (w - 1 - x),
-                3 => (w - 1 - x) * width + y,
-                _ => y * width + x,
-            };
-            data[at * 4..at * 4 + 4].copy_from_slice(&image.data[(y * w + x) * 4..(y * w + x) * 4 + 4]);
-        }
-    }
-    Image { data, width, height }
-}

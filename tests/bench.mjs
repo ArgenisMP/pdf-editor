@@ -8,7 +8,7 @@ import { loadRust } from "../js/scan/rust.js";
 import { photo, realPhotos } from "./fixtures.mjs";
 
 const rust = await loadRust(await readFile(new URL("../js/scan/folio_scan.wasm", import.meta.url)));
-const js = { straighten, enhance, findDocument };
+const js = { enhance, findDocument };
 const CORNERS = [[0.1, 0.08], [0.9, 0.12], [0.95, 0.93], [0.05, 0.9]];
 
 function median(work, runs = 5) {
@@ -27,10 +27,9 @@ for (const [name, image] of [["made-up 3000x4000", photo("tilted", 3000, 4000)],
   const flatPage = straighten(image, CORNERS, 3000);
   const parts = [
     ["page finding", (k) => k.findDocument(image)],
-    ["straighten", (k) => k.straighten(image, CORNERS, 3000)],
     ["clean-up, colour", (k) => k.enhance(flatPage, "auto", true)],
     ["clean-up, B&W", (k) => k.enhance(flatPage, "bw", true)],
-    ["both, colour", (k) => k.enhance(k.straighten(image, CORNERS, 3000), "auto", true)],
+    ["both, colour", (k) => k.enhance(straighten(image, CORNERS, 3000), "auto", true)],
   ];
   for (const [part, work] of parts) {
     const [a, b] = [js, rust].map((k) => median(() => work(k)));
