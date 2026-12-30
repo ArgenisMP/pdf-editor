@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import * as pixels from "../js/scan/pixels.js";
 import * as js from "../js/scan/warp.js";
+import * as tone from "../js/scan/enhance.js";
 import { loadRust } from "../js/scan/rust.js";
 import { photo, everyPhoto } from "./fixtures.mjs";
 
@@ -63,4 +64,22 @@ test("straighten matches", () => {
       }
     }
   }
+});
+
+test("enhance matches", () => {
+  const pictures = [...everyPhoto()].map(([name, image]) => [name, js.straighten(image, CORNERS.full, 1600)]);
+  for (const [name, image] of [...odd(), ...pictures]) {
+    for (const mode of ["auto", "gray", "bw"]) {
+      for (const cropped of [true, false]) {
+        const label = `enhance ${name} ${mode} cropped=${cropped}`;
+        // enhance may whiten its own input's copy, never the input.
+        const a = rust.enhance(image, mode, cropped), b = tone.enhance(image, mode, cropped);
+        assert.deepEqual([a.width, a.height, !!a.bilevel, a.kept], [b.width, b.height, !!b.bilevel, b.kept], label);
+        const { share } = apart(a, b);
+        assert.ok(share <= 0.001, `${label}: ${(share * 100).toFixed(3)}% of pixels differ`);
+      }
+    }
+  }
+  const image = photo("tilted", 30, 40);
+  assert.equal(rust.enhance(image, "photo"), image);
 });

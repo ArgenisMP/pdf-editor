@@ -39,6 +39,14 @@ export async function loadRust(source) {
       const out = get(wasm.straighten(put(image), image.width, image.height, ...corners.flat(), maxSide));
       return { ...out.image, paper: ["", "a4", "letter"][out.flags] };
     },
+    enhance(image, mode, cropped = false) {
+      if (mode === "photo") return image;
+      const code = mode === "gray" ? 1 : mode === "bw" ? 2 : 0;
+      const out = get(wasm.enhance(put(image), image.width, image.height, code, cropped ? 1 : 0));
+      if (out.flags & 1) out.image.bilevel = true;
+      if (out.flags & 2) out.image.kept = "colours";
+      return out.image;
+    },
     turn(image, degrees) {
       if (!((((degrees / 90) % 4) + 4) % 4)) return image;
       return get(wasm.turn(put(image), image.width, image.height, degrees)).image;

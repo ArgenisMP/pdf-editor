@@ -2,6 +2,7 @@
 //! in js/scan and must give the same result (see tests/parity.mjs); js/scan/rust.js
 //! is the other side of this boundary.
 
+mod enhance;
 mod pixels;
 mod warp;
 
@@ -85,4 +86,19 @@ pub unsafe extern "C" fn straighten(
     let corners = [[x0, y0], [x1, y1], [x2, y2], [x3, y3]];
     let (flat, paper) = warp::straighten(&take(ptr, width, height), corners, max_side);
     hand_over(flat, paper as u32)
+}
+
+/// Mode: 0 colour, 1 gray, 2 black and white. Flags: 1 bilevel, 2 colours kept.
+///
+/// # Safety
+/// As `shrink`.
+#[no_mangle]
+pub unsafe extern "C" fn enhance(ptr: *mut u8, width: usize, height: usize, mode: u32, cropped: u32) -> *const u32 {
+    let mode = match mode {
+        1 => enhance::Mode::Gray,
+        2 => enhance::Mode::Bw,
+        _ => enhance::Mode::Auto,
+    };
+    let (out, flags) = enhance::enhance(&take(ptr, width, height), mode, cropped != 0);
+    hand_over(out, flags)
 }

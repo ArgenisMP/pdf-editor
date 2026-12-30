@@ -1,5 +1,6 @@
 //! js/scan/warp.js
 use crate::{byte, round, Image};
+use core::arch::wasm32::*;
 
 const A4: f64 = 210.0 / 297.0;
 const LETTER: f64 = 8.5 / 11.0;
@@ -127,6 +128,8 @@ pub fn straighten(image: &Image, corners: [Point; 4], max_side: usize) -> (Image
     let centre = [(tl[0] + tr[0] + br[0] + bl[0]) / 4.0, (tl[1] + tr[1] + br[1] + bl[1]) / 4.0];
     let h = mapping(points.map(|[x, y]| [x + (centre[0] - x) * inset, y + (centre[1] - y) * inset]), wide, tall);
 
+    // Every read below is inside the picture only if it is at least 2×2.
+    let inside = image.width >= 2 && image.height >= 2;
     let data = &image.data;
     // Reading past the end gives NaN, as it does in JavaScript (1-pixel pictures).
     let at = |i: usize| data.get(i).map_or(f64::NAN, |&v| v as f64);
@@ -143,13 +146,18 @@ pub fn straighten(image: &Image, corners: [Point; 4], max_side: usize) -> (Image
             let mut v = py / pz - 0.5;
             u = if u < 0.0 { 0.0 } else if u > max_u { max_u } else { u };
             v = if v < 0.0 { 0.0 } else if v > max_v { max_v } else { v };
-            let (u0, v0) = (u as i64, v as i64);
+            let (u0, v0) = (u as i32, v as i32);
             let (fu, fv) = (u - u0 as f64, v - v0 as f64);
             let a = (v0 as usize * image.width + u0 as usize) * 4;
-            let (b, c, d) = (a + 4, a + stride, a + stride + 4);
-            let (wa, wb, wc, wd) = ((1.0 - fu) * (1.0 - fv), fu * (1.0 - fv), (1.0 - fu) * fv, fu * fv);
-            for k in 0..3 {
-                pixel[k] = byte(at(a + k) * wa + at(b + k) * wb + at(c + k) * wc + at(d + k) * wd);
+            if inside {
+                // SAFETY: u0 ≤ width−2 and v0 ≤ height−2, so all four pixels exist.
+                unsafe { blend(data.as_ptr().add(a), stride, fu as f32, fv as f32, pixel) };
+            } else {
+                let (b, c, d) = (a + 4, a + stride, a + stride + 4);
+                let (wa, wb, wc, wd) = ((1.0 - fu) * (1.0 - fv), fu * (1.0 - fv), (1.0 - fu) * fv, fu * fv);
+                for k in 0..3 {
+                    pixel[k] = byte(at(a + k) * wa + at(b + k) * wb + at(c + k) * wc + at(d + k) * wd);
+                }
             }
             px += h[0];
             py += h[3];
@@ -157,4 +165,21 @@ pub fn straighten(image: &Image, corners: [Point; 4], max_side: usize) -> (Image
         }
     }
     (Image { data: out, width, height }, paper)
+}
+
+/// Bilinear blend of the 2×2 pixels at `from`, all four channels at once.
+///
+/// # Safety
+/// `from` and `from + stride` must each have eight readable bytes.
+#[inline(always)]
+unsafe fn blend(from: *const u8, stride: usize, fu: f32, fv: f32, to: &mut [u8]) {
+    let load = |p: *const u8| f32x4_convert_i32x4(u32x4_extend_low_u16x8(u16x8_extend_low_u8x16(v128_load32_zero(p as *const u32))));
+    let lerp = |a: v128, b: v128, t: v128| f32x4_add(a, f32x4_mul(f32x4_sub(b, a), t));
+    let across = f32x4_splat(fu);
+    let top = lerp(load(from), load(from.add(4)), across);
+    let bottom = lerp(load(from.add(stride)), load(from.add(stride + 4)), across);
+    let whole = i32x4_trunc_sat_f32x4(f32x4_nearest(lerp(top, bottom, f32x4_splat(fv))));
+    let narrow = i16x8_narrow_i32x4(whole, whole);
+    let packed = u32x4_extract_lane::<0>(u8x16_narrow_i16x8(narrow, narrow)) | 0xff00_0000;
+    (to.as_mut_ptr() as *mut u32).write_unaligned(packed);
 }
