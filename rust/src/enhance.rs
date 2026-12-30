@@ -388,26 +388,28 @@ fn ink_level(r: &[f32], g: &[f32], b: &[f32]) -> f64 {
     (i as f64 / 100.0).min(0.42)
 }
 
-/// Sharpens the edges of the print, which perspective and focus soften.
+/// Sharpens the edges of the print, which perspective and focus soften. Works in
+/// place, keeping only the two rows as they were before (a phone's memory is
+/// small, and a second whole plane is tens of megabytes).
 fn sharpen(channel: &mut [f32], w: usize, h: usize, amount: f64) {
     if w < 3 || h < 3 {
         return;
     }
-    let mut soft = vec![0f32; w * h];
+    let mut above = channel[..w].to_vec();
+    let mut row = vec![0f32; w];
     for y in 1..h - 1 {
-        let (above, row, below) = (&channel[(y - 1) * w..y * w], &channel[y * w..(y + 1) * w], &channel[(y + 1) * w..(y + 2) * w]);
+        row.copy_from_slice(&channel[y * w..(y + 1) * w]);
+        let (done, rest) = channel.split_at_mut((y + 1) * w);
+        let (current, below) = (&mut done[y * w..], &rest[..w]);
         for x in 1..w - 1 {
             let v = |line: &[f32], i: usize| line[i] as f64;
-            soft[y * w + x] = ((v(above, x - 1) + 2.0 * v(above, x) + v(above, x + 1)
-                + 2.0 * v(row, x - 1) + 4.0 * v(row, x) + 2.0 * v(row, x + 1)
+            let soft = ((v(&above, x - 1) + 2.0 * v(&above, x) + v(&above, x + 1)
+                + 2.0 * v(&row, x - 1) + 4.0 * v(&row, x) + 2.0 * v(&row, x + 1)
                 + v(below, x - 1) + 2.0 * v(below, x) + v(below, x + 1))
                 / 16.0) as f32;
+            current[x] = (row[x] as f64 + (row[x] as f64 - soft as f64) * amount) as f32;
         }
-    }
-    for y in 1..h - 1 {
-        for p in y * w + 1..y * w + w - 1 {
-            channel[p] = (channel[p] as f64 + (channel[p] as f64 - soft[p] as f64) * amount) as f32;
-        }
+        std::mem::swap(&mut above, &mut row);
     }
 }
 
@@ -416,15 +418,16 @@ fn lightness(r: &[f32], g: &[f32], b: &[f32]) -> Plane {
 }
 
 /// A careful improvement for anything that isn't ink on pale paper.
-fn gentle(image: &Image, gray: bool) -> Image {
+fn gentle(image: Image, gray: bool) -> Image {
     let (width, height) = (image.width, image.height);
-    let channels = plain(image);
-    let light = lightness(&channels[0], &channels[1], &channels[2]);
-    let mut sharp = light.clone();
+    let channels = plain(&image);
+    drop(image); // the picture is all in the channels now
+    let mut sharp = lightness(&channels[0], &channels[1], &channels[2]);
     sharpen(&mut sharp, width, height, 0.5);
     let mut data = vec![255u8; width * height * 4];
     for (p, pixel) in data.chunks_exact_mut(4).enumerate() {
-        let lift = sharp[p] as f64 - light[p] as f64;
+        let before = luminance(channels[0][p] as f64, channels[1][p] as f64, channels[2][p] as f64) as f32;
+        let lift = sharp[p] as f64 - before as f64;
         for c in 0..3 {
             let value = if gray { sharp[p] as f64 } else { channels[c][p] as f64 + lift };
             pixel[c] = byte(255.0 * value);
@@ -433,15 +436,15 @@ fn gentle(image: &Image, gray: bool) -> Image {
     Image { data, width, height }
 }
 
-fn colour(image: &Image, gray: bool) -> (Image, u32) {
+fn colour(image: Image, gray: bool) -> (Image, u32) {
     let (width, height) = (image.width, image.height);
-    let Some([r, g, b]) = flatten(image) else {
+    let Some([r, g, b]) = flatten(&image) else {
         return (gentle(image, gray), KEPT_COLOURS);
     };
+    drop(image); // not needed again, and it is as big as the result
     let black = ink_level(&r, &g, &b);
     let span = WHITE - black;
-    let light = lightness(&r, &g, &b);
-    let mut sharp = light.clone();
+    let mut sharp = lightness(&r, &g, &b);
     sharpen(&mut sharp, width, height, 0.9);
     let mut data = vec![255u8; width * height * 4];
     // A gentle curve darkens thin strokes without clogging the letters.
@@ -451,7 +454,8 @@ fn colour(image: &Image, gray: bool) -> (Image, u32) {
         curve[i] as f64
     };
     for (p, pixel) in data.chunks_exact_mut(4).enumerate() {
-        let lift = sharp[p] as f64 - light[p] as f64;
+        let before = luminance(r[p] as f64, g[p] as f64, b[p] as f64) as f32;
+        let lift = sharp[p] as f64 - before as f64;
         let y = tone((sharp[p] as f64 - black) / span);
         if gray {
             pixel[..3].fill(byte(y));
@@ -469,38 +473,46 @@ fn colour(image: &Image, gray: bool) -> (Image, u32) {
 }
 
 /// Black ink on white, judged against each neighbourhood (Sauvola).
-fn black_and_white(image: &Image) -> Image {
+fn black_and_white(image: Image) -> Image {
     let (width, height) = (image.width, image.height);
-    let [r, g, b] = flatten(image).unwrap_or_else(|| plain(image));
+    let [r, g, b] = flatten(&image).unwrap_or_else(|| plain(&image));
+    drop(image);
     let mut light: Plane = (0..width * height)
         .map(|p| luminance(r[p] as f64, g[p] as f64, b[p] as f64).min(1.05) as f32)
         .collect();
     let black = ink_level(&r, &g, &b);
     drop((r, g, b)); // a phone's memory is small
     sharpen(&mut light, width, height, 0.8);
-    let w1 = width + 1;
-    let mut sum = vec![0f64; w1 * (height + 1)];
-    let mut squares = vec![0f64; w1 * (height + 1)];
-    for y in 0..height {
-        let (mut s, mut q) = (0.0f64, 0.0f64);
-        for x in 0..width {
-            let v = light[y * width + x] as f64;
-            s += v;
-            q += v * v;
-            sum[(y + 1) * w1 + x + 1] = sum[y * w1 + x + 1] + s;
-            squares[(y + 1) * w1 + x + 1] = squares[y * w1 + x + 1] + q;
-        }
-    }
     let reach = (round(width.max(height) as f64 / 110.0) as usize).max(8);
     let solid = black + (WHITE - black) * 0.45; // unmistakably ink, even inside large dark areas
+    // Running totals over the picture (an integral image), added up exactly as in
+    // the JavaScript, but keeping only the rows the window still reaches.
+    let (w1, rows) = (width + 1, 2 * reach + 2);
+    let mut sum = vec![0f64; w1 * rows];
+    let mut squares = vec![0f64; w1 * rows];
+    let slot = |row: usize| (row % rows) * w1;
+    let mut filled = 0;
     let mut data = vec![255u8; width * height * 4];
     for y in 0..height {
         let (y0, y1) = (y.saturating_sub(reach), height.min(y + reach + 1));
+        while filled < y1 {
+            let (from, to) = (slot(filled), slot(filled + 1));
+            let (mut s, mut q) = (0.0f64, 0.0f64);
+            for x in 0..width {
+                let v = light[filled * width + x] as f64;
+                s += v;
+                q += v * v;
+                sum[to + x + 1] = sum[from + x + 1] + s;
+                squares[to + x + 1] = squares[from + x + 1] + q;
+            }
+            filled += 1;
+        }
+        let (top, bottom) = (slot(y0), slot(y1));
         for x in 0..width {
             let p = y * width + x;
             let (x0, x1) = (x.saturating_sub(reach), width.min(x + reach + 1));
             let n = ((x1 - x0) * (y1 - y0)) as f64;
-            let over = |t: &[f64]| (t[y1 * w1 + x1] - t[y0 * w1 + x1] - t[y1 * w1 + x0] + t[y0 * w1 + x0]) / n;
+            let over = |t: &[f64]| (t[bottom + x1] - t[top + x1] - t[bottom + x0] + t[top + x0]) / n;
             let mean = over(&sum);
             let variance = over(&squares) - mean * mean;
             let limit = mean * (1.0 + 0.11 * (variance.max(0.0).sqrt() / 0.4 - 1.0));
@@ -510,6 +522,7 @@ fn black_and_white(image: &Image) -> Image {
             }
         }
     }
+    drop(light);
     despeckle(&mut data, width, height);
     Image { data, width, height }
 }
@@ -595,7 +608,7 @@ fn clean_rim(out: &mut Image) {
 }
 
 /// `cropped`: whether the image was cut out of a larger photo.
-pub fn enhance(image: &Image, mode: Mode, cropped: bool) -> (Image, u32) {
+pub fn enhance(image: Image, mode: Mode, cropped: bool) -> (Image, u32) {
     let (mut out, flags) = match mode {
         Mode::Bw => (black_and_white(image), BILEVEL),
         _ => colour(image, mode == Mode::Gray),

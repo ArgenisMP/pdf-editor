@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { createKernel } from "../js/scan/kernel.js";
 import { loadRust } from "../js/scan/rust.js";
 import { straighten } from "../js/scan/warp.js";
@@ -48,4 +49,26 @@ test("twenty pages in a row: memory stops growing after the second", async () =>
     if (page === 2) second = rust.memory.buffer.byteLength;
   }
   assert.equal(rust.memory.buffer.byteLength, second);
+});
+
+// A download that never finishes must not leave the scan spinning.
+for (const [what, respond] of [["never answers", () => {}], ["stops half way", (res) => { res.writeHead(200, { "Content-Length": 1000 }); res.write("\0asm"); }]]) {
+  test(`a server that ${what} is given up on`, { timeout: 5000 }, async (t) => {
+    const server = createServer((req, res) => respond(res));
+    await new Promise((done) => server.listen(0, done));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    await assert.rejects(loadRust(`http://localhost:${server.address().port}/folio_scan.wasm`, { patience: 300 }));
+  });
+}
+
+// The module's memory never shrinks while the scanner is open, so what a page
+// needs at its peak is what a phone has to spare until then.
+test("cleaning a full page stays within 175 MB", async () => {
+  const rust = await loadRust(await readFile(new URL("../js/scan/folio_scan.wasm", import.meta.url)));
+  // A sheet on a table, and a coloured page, which is cleaned a different way.
+  for (const page of [photo("tilted", 2318, 3000), photo("flyer", 2318, 3000)]) {
+    for (const mode of ["auto", "gray", "bw", "auto"]) rust.enhance(page, mode, true);
+  }
+  const held = rust.memory.buffer.byteLength / 1e6;
+  assert.ok(held <= 175, `holds ${held.toFixed(0)} MB`);
 });

@@ -2,14 +2,22 @@
 // folio_scan.wasm), with the same signatures as the JavaScript ones so the
 // worker can use either. No DOM, so it runs in a worker and in Node.
 
-/** @param source the module's URL or its bytes. Rejects if this browser can't run it. */
-export async function loadRust(source) {
-  let bytes = source;
-  if (source instanceof URL || typeof source === "string") {
-    const response = await fetch(source);
+/** Downloads the module, giving up after `patience` ms: the scan is waiting. */
+async function download(url, patience) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), patience);
+  try {
+    const response = await fetch(url, { signal: stop.signal });
     if (!response.ok) throw new Error(`The scanner module didn't load (${response.status}).`);
-    bytes = await response.arrayBuffer();
+    return await response.arrayBuffer();
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+/** @param source the module's URL or its bytes. Rejects if this browser can't run it. */
+export async function loadRust(source, { patience = 8000 } = {}) {
+  const bytes = source instanceof URL || typeof source === "string" ? await download(source, patience) : source;
   const { instance } = await WebAssembly.instantiate(bytes);
   const wasm = instance.exports;
 

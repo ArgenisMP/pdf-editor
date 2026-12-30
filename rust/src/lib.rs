@@ -76,7 +76,7 @@ pub unsafe extern "C" fn enhance(ptr: *mut u8, width: usize, height: usize, mode
         2 => enhance::Mode::Bw,
         _ => enhance::Mode::Auto,
     };
-    let (out, flags) = enhance::enhance(&take(ptr, width, height), mode, cropped != 0);
+    let (out, flags) = enhance::enhance(take(ptr, width, height), mode, cropped != 0);
     hand_over(out, flags)
 }
 
