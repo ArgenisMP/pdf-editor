@@ -35,6 +35,10 @@ export async function loadRust(source) {
       if (Math.max(image.width, image.height) <= maxSide) return image;
       return get(wasm.shrink(put(image), image.width, image.height, maxSide)).image;
     },
+    straighten(image, corners, maxSide = 3000) {
+      const out = get(wasm.straighten(put(image), image.width, image.height, ...corners.flat(), maxSide));
+      return { ...out.image, paper: ["", "a4", "letter"][out.flags] };
+    },
     turn(image, degrees) {
       if (!((((degrees / 90) % 4) + 4) % 4)) return image;
       return get(wasm.turn(put(image), image.width, image.height, degrees)).image;

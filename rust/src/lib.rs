@@ -3,6 +3,7 @@
 //! is the other side of this boundary.
 
 mod pixels;
+mod warp;
 
 /// RGBA, row by row.
 pub struct Image {
@@ -68,4 +69,20 @@ pub unsafe extern "C" fn shrink(ptr: *mut u8, width: usize, height: usize, max_s
 #[no_mangle]
 pub unsafe extern "C" fn turn(ptr: *mut u8, width: usize, height: usize, degrees: i32) -> *const u32 {
     hand_over(pixels::turn(&take(ptr, width, height), degrees), 0)
+}
+
+/// Corners are TL, TR, BR, BL as fractions of the picture. Flags: the paper's
+/// shape (0 none, 1 A4, 2 Letter).
+///
+/// # Safety
+/// As `shrink`.
+#[no_mangle]
+pub unsafe extern "C" fn straighten(
+    ptr: *mut u8, width: usize, height: usize,
+    x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64,
+    max_side: usize,
+) -> *const u32 {
+    let corners = [[x0, y0], [x1, y1], [x2, y2], [x3, y3]];
+    let (flat, paper) = warp::straighten(&take(ptr, width, height), corners, max_side);
+    hand_over(flat, paper as u32)
 }
