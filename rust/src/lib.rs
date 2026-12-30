@@ -2,6 +2,7 @@
 //! in js/scan and must give the same result (see tests/parity.mjs); js/scan/rust.js
 //! is the other side of this boundary.
 
+mod detect;
 mod enhance;
 mod pixels;
 mod warp;
@@ -101,4 +102,21 @@ pub unsafe extern "C" fn enhance(ptr: *mut u8, width: usize, height: usize, mode
     };
     let (out, flags) = enhance::enhance(&take(ptr, width, height), mode, cropped != 0);
     hand_over(out, flags)
+}
+
+static mut FOUND: [f64; 12] = [0.0; 12];
+
+/// Returns twelve numbers: the four corners (x, y), confidence, open sides,
+/// share of paper, and whether it is a camera photo.
+///
+/// # Safety
+/// As `shrink`.
+#[no_mangle]
+pub unsafe extern "C" fn find_document(ptr: *mut u8, width: usize, height: usize) -> *const f64 {
+    let found = detect::find_document(&take(ptr, width, height));
+    let [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = found.corners;
+    let photo = f64::from(u8::from(found.photo));
+    let out = &raw mut FOUND;
+    *out = [x0, y0, x1, y1, x2, y2, x3, y3, found.confidence, found.open as f64, found.paper, photo];
+    out as *const f64
 }

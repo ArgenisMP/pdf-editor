@@ -47,6 +47,14 @@ export async function loadRust(source) {
       if (out.flags & 2) out.image.kept = "colours";
       return out.image;
     },
+    findDocument(image) {
+      const at = wasm.find_document(put(image), image.width, image.height) >>> 0;
+      const v = new Float64Array(wasm.memory.buffer, at, 12);
+      return {
+        corners: [[v[0], v[1]], [v[2], v[3]], [v[4], v[5]], [v[6], v[7]]],
+        confidence: v[8], open: v[9], paper: v[10], photo: v[11] === 1,
+      };
+    },
     turn(image, degrees) {
       if (!((((degrees / 90) % 4) + 4) % 4)) return image;
       return get(wasm.turn(put(image), image.width, image.height, degrees)).image;

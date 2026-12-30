@@ -6,8 +6,9 @@ import { readFile } from "node:fs/promises";
 import * as pixels from "../js/scan/pixels.js";
 import * as js from "../js/scan/warp.js";
 import * as tone from "../js/scan/enhance.js";
+import * as edges from "../js/scan/detect.js";
 import { loadRust } from "../js/scan/rust.js";
-import { photo, everyPhoto } from "./fixtures.mjs";
+import { photo, flat, everyPhoto } from "./fixtures.mjs";
 
 let rust;
 before(async () => { rust = await loadRust(await readFile(new URL("../js/scan/folio_scan.wasm", import.meta.url))); });
@@ -82,4 +83,17 @@ test("enhance matches", () => {
   }
   const image = photo("tilted", 30, 40);
   assert.equal(rust.enhance(image, "photo"), image);
+});
+
+test("findDocument matches", () => {
+  const white = ["white", flat(800, 1000)];
+  for (const [name, image] of [...odd(), white, ...everyPhoto()]) {
+    const a = rust.findDocument(image), b = edges.findDocument(image);
+    const label = `findDocument ${name}: rust ${JSON.stringify(a)} js ${JSON.stringify(b)}`;
+    assert.equal(a.open, b.open, label);
+    assert.equal(a.photo, b.photo, label);
+    assert.ok(Math.abs(a.confidence - b.confidence) <= 0.02, label);
+    assert.ok(Math.abs(a.paper - b.paper) <= 0.01, label);
+    a.corners.forEach(([x, y], i) => assert.ok(Math.abs(x - b.corners[i][0]) <= 0.002 && Math.abs(y - b.corners[i][1]) <= 0.002, label));
+  }
 });
